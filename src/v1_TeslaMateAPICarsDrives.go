@@ -65,12 +65,12 @@ func TeslaMateAPICarsDrivesV1(c *gin.Context) {
 	}
 	// BatteryDetails struct - child of Drives
 	type BatteryDetails struct {
-		StartUsableBatteryLevel int  `json:"start_usable_battery_level"` // int
-		StartBatteryLevel       int  `json:"start_battery_level"`        // int
-		EndUsableBatteryLevel   int  `json:"end_usable_battery_level"`   // int
-		EndBatteryLevel         int  `json:"end_battery_level"`          // int
-		ReducedRange            bool `json:"reduced_range"`              // bool
-		IsSufficientlyPrecise   bool `json:"is_sufficiently_precise"`    // bool
+		StartUsableBatteryLevel NullInt64 `json:"start_usable_battery_level"` // int (nullable)
+		StartBatteryLevel       NullInt64 `json:"start_battery_level"`        // int (nullable)
+		EndUsableBatteryLevel   NullInt64 `json:"end_usable_battery_level"`   // int (nullable)
+		EndBatteryLevel         NullInt64 `json:"end_battery_level"`          // int (nullable)
+		ReducedRange            bool      `json:"reduced_range"`              // bool
+		IsSufficientlyPrecise   bool      `json:"is_sufficiently_precise"`    // bool
 	}
 	// PreferredRange struct - child of Drives
 	type PreferredRange struct {
@@ -156,7 +156,7 @@ func TeslaMateAPICarsDrivesV1(c *gin.Context) {
 			COALESCE(end_position.usable_battery_level, end_position.battery_level) as end_usable_battery_level,
 			end_position.battery_level as end_battery_level,
 			case when ( start_position.battery_level != start_position.usable_battery_level OR end_position.battery_level != end_position.usable_battery_level ) = true then true else false end  as reduced_range,
-			duration_min > 1 AND distance > 1 AND ( start_position.usable_battery_level IS NULL OR end_position.usable_battery_level IS NULL OR ( end_position.battery_level - end_position.usable_battery_level ) = 0 ) as is_sufficiently_precise,
+			COALESCE(duration_min > 1 AND distance > 1 AND ( start_position.usable_battery_level IS NULL OR end_position.usable_battery_level IS NULL OR ( end_position.battery_level - end_position.usable_battery_level ) = 0 ), false) as is_sufficiently_precise,
 			start_ideal_range_km,
 			end_ideal_range_km,
 			COALESCE( NULLIF ( GREATEST ( start_ideal_range_km - end_ideal_range_km, 0 ), 0 ),0 ) as range_diff_ideal_km,

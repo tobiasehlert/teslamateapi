@@ -107,9 +107,89 @@ func TestPostgresEndpoints(t *testing.T) {
 	router.GET("/api/v1/cars", TeslaMateAPICarsV1)
 	router.GET("/api/v1/cars/:CarID", TeslaMateAPICarsV1)
 	router.GET("/api/v1/cars/:CarID/drives", TeslaMateAPICarsDrivesV1)
+	router.GET("/api/v1/cars/:CarID/drives/:DriveID", TeslaMateAPICarsDrivesDetailsV1)
 	router.GET("/api/v1/cars/:CarID/charges", TeslaMateAPICarsChargesV1)
 	router.GET("/api/v1/cars/:CarID/updates", TeslaMateAPICarsUpdatesV1)
 	router.GET("/api/v1/globalsettings", TeslaMateAPIGlobalsettingsV1)
+
+	t.Run("nullable drive battery levels", func(t *testing.T) {
+		if _, err := testDB.Exec("SAVEPOINT nullable_drive_battery"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := testDB.Exec("ROLLBACK TO SAVEPOINT nullable_drive_battery"); err != nil {
+				t.Error(err)
+			}
+		})
+		if _, err := testDB.Exec("UPDATE positions SET drive_id = 1, power = 0 WHERE id IN (1, 2)"); err != nil {
+			t.Fatal(err)
+		}
+		eighty, ninety := 80, 90
+		type batteryDetails struct {
+			Start       *int `json:"start_battery_level"`
+			StartUsable *int `json:"start_usable_battery_level"`
+			End         *int `json:"end_battery_level"`
+			EndUsable   *int `json:"end_usable_battery_level"`
+			Precise     bool `json:"is_sufficiently_precise"`
+		}
+		tests := []struct {
+			name   string
+			update string
+			want   batteryDetails
+		}{
+			{"missing end battery with usable level", "UPDATE positions SET battery_level = NULL, usable_battery_level = 80 WHERE id = 2", batteryDetails{&ninety, &ninety, nil, &eighty, false}},
+			{"missing end battery levels", "UPDATE positions SET battery_level = NULL, usable_battery_level = NULL WHERE id = 2", batteryDetails{&ninety, &ninety, nil, nil, true}},
+			{"missing start battery levels", "UPDATE positions SET battery_level = CASE id WHEN 1 THEN NULL ELSE 80 END, usable_battery_level = CASE id WHEN 1 THEN NULL ELSE 80 END WHERE id IN (1, 2)", batteryDetails{nil, nil, &eighty, &eighty, true}},
+			{"missing usable level with battery fallback", "UPDATE positions SET battery_level = CASE id WHEN 1 THEN 90 ELSE 80 END, usable_battery_level = CASE id WHEN 1 THEN NULL ELSE 80 END WHERE id IN (1, 2)", batteryDetails{&ninety, &ninety, &eighty, &eighty, true}},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				if _, err := testDB.Exec(tt.update); err != nil {
+					t.Fatal(err)
+				}
+				var list struct {
+					Data struct {
+						Drives []struct {
+							ID      int            `json:"drive_id"`
+							Battery batteryDetails `json:"battery_details"`
+						} `json:"drives"`
+					} `json:"data"`
+					Error string `json:"error"`
+				}
+				readIntegrationResponse(t, router, "/api/v1/cars/1/drives", &list)
+				var battery *batteryDetails
+				for _, drive := range list.Data.Drives {
+					if drive.ID == 1 {
+						b := drive.Battery
+						battery = &b
+					}
+				}
+				if list.Error != "" || battery == nil || !reflect.DeepEqual(*battery, tt.want) {
+					t.Fatalf("unexpected list battery details: %+v, error: %s", battery, list.Error)
+				}
+				var details struct {
+					Data struct {
+						Drive struct {
+							Battery batteryDetails `json:"battery_details"`
+							Details []struct {
+								ID      int  `json:"detail_id"`
+								Battery *int `json:"battery_level"`
+							} `json:"drive_details"`
+						} `json:"drive"`
+					} `json:"data"`
+					Error string `json:"error"`
+				}
+				readIntegrationResponse(t, router, "/api/v1/cars/1/drives/1", &details)
+				if details.Error != "" || !reflect.DeepEqual(details.Data.Drive.Battery, *battery) ||
+					len(details.Data.Drive.Details) != 2 || details.Data.Drive.Details[0].ID != 1 ||
+					!reflect.DeepEqual(details.Data.Drive.Details[0].Battery, tt.want.Start) ||
+					details.Data.Drive.Details[1].ID != 2 ||
+					!reflect.DeepEqual(details.Data.Drive.Details[1].Battery, tt.want.End) {
+					t.Fatalf("unexpected drive details: %+v", details)
+				}
+			})
+		}
+	})
 
 	t.Run("cars list and selection", func(t *testing.T) {
 		tests := []struct {

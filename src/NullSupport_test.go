@@ -15,6 +15,8 @@ func TestNullableJSON(t *testing.T) {
 		{"null integer", &NullInt64{}, "null"},
 		{"zero integer", &NullInt64{sql.NullInt64{Int64: 0, Valid: true}}, "0"},
 		{"integer", &NullInt64{sql.NullInt64{Int64: 42, Valid: true}}, "42"},
+		{"null integer value", NullInt64{}, "null"},
+		{"integer value", NullInt64{sql.NullInt64{Int64: 42, Valid: true}}, "42"},
 		{"null boolean", &NullBool{}, "null"},
 		{"false boolean", &NullBool{sql.NullBool{Bool: false, Valid: true}}, "false"},
 		{"true boolean", &NullBool{sql.NullBool{Bool: true, Valid: true}}, "true"},
