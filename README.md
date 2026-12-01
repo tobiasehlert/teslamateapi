@@ -24,7 +24,19 @@ TeslaMateApi is a RESTful API to get data collected by self-hosted data logger *
   - [Authentication](#authentication)
   - [Commands](#commands)
 - [Security information](#security-information)
+- [Development and testing](#development-and-testing)
 - [Credits](#credits)
+
+## Development and testing
+
+Run the test suite with race detection and generate a Go coverage report:
+
+```sh
+go test -race -coverprofile=coverage.out -covermode=atomic ./...
+go tool -modfile=tools/go.mod gocover-cobertura < coverage.out > coverage.xml
+```
+
+GitHub Actions runs the tests for pull requests and pushes to `main`. For coverage uploads, configure the `CODECOV_TOKEN` repository secret and enable GitHub Code Quality. Fork pull requests run the tests but skip coverage uploads because they do not have the required secrets or write permissions.
 
 ## How to use
 
