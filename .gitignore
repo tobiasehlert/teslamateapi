@@ -13,4 +13,16 @@
 
 # Dependency directories (remove the comment below to include it)
 # vendor/
+
+# Environment files
 .env
+
+# MacOS filesystem files
+.DS_Store
+
+# VS Code Launch file
+launch.json
+/src/src
+
+# Cobertura coverage reports
+coverage.xml
