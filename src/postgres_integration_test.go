@@ -1,0 +1,401 @@
+//go:build integration
+
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+)
+
+func TestPostgresEndpoints(t *testing.T) {
+	databaseURL := os.Getenv("TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Fatal("TEST_DATABASE_URL must point to a disposable database migrated by TeslaMate")
+	}
+	testDB, err := sql.Open("postgres", databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = testDB.Close() })
+	if err := testDB.Ping(); err != nil {
+		t.Fatalf("connect to integration database: %v", err)
+	}
+	if _, err := testDB.Exec("BEGIN"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := testDB.Exec("ROLLBACK"); err != nil {
+			t.Errorf("rollback integration fixtures: %v", err)
+		}
+	})
+
+	// Temporary tables preserve the migrated column types without touching real data.
+	_, err = testDB.Exec(`
+		CREATE TEMP TABLE cars (LIKE public.cars INCLUDING DEFAULTS) ON COMMIT DROP;
+		CREATE TEMP TABLE car_settings (LIKE public.car_settings INCLUDING DEFAULTS) ON COMMIT DROP;
+		CREATE TEMP TABLE drives (LIKE public.drives INCLUDING DEFAULTS) ON COMMIT DROP;
+		CREATE TEMP TABLE positions (LIKE public.positions INCLUDING DEFAULTS) ON COMMIT DROP;
+		CREATE TEMP TABLE settings (LIKE public.settings INCLUDING DEFAULTS) ON COMMIT DROP;
+		CREATE TEMP TABLE addresses (LIKE public.addresses INCLUDING DEFAULTS) ON COMMIT DROP;
+		CREATE TEMP TABLE geofences (LIKE public.geofences INCLUDING DEFAULTS) ON COMMIT DROP;
+		CREATE TEMP TABLE charging_processes (LIKE public.charging_processes INCLUDING DEFAULTS) ON COMMIT DROP;
+		CREATE TEMP TABLE updates (LIKE public.updates INCLUDING DEFAULTS) ON COMMIT DROP;
+		INSERT INTO car_settings (id) VALUES (1), (2);
+		INSERT INTO cars (id, settings_id, eid, vid, vin, name, model, efficiency, inserted_at, updated_at)
+		VALUES (1, 1, 101, 201, 'TESTVIN1', 'First', '3', 0.15, '2025-01-01', '2025-01-01'),
+		       (2, 2, 102, 202, 'TESTVIN2', 'Second', 'Y', 0.16, '2025-01-01', '2025-01-01');
+		INSERT INTO settings (id, inserted_at, updated_at, unit_of_length, unit_of_temperature, base_url, grafana_url)
+		VALUES (1, '2025-01-01', '2025-01-01', 'km', 'C', 'https://teslamate.example', 'https://grafana.example');
+		INSERT INTO geofences (id, name, latitude, longitude, inserted_at, updated_at)
+		VALUES (1, 'Home', 59, 18, '2025-01-01', '2025-01-01'),
+		       (2, 'Work', 59, 18, '2025-01-01', '2025-01-01');
+		INSERT INTO positions (id, car_id, date, latitude, longitude, battery_level, usable_battery_level, odometer)
+		VALUES (1, 1, '2025-01-01', 59, 18, 90, 90, 100),
+		       (2, 1, '2025-01-01', 59, 18, 80, 80, 110),
+		       (3, 2, '2025-01-01', 59, 18, 90, 90, 200),
+		       (4, 2, '2025-01-01', 59, 18, 80, 80, 220);
+		INSERT INTO drives (id, car_id, start_date, end_date, start_km, end_km, distance, duration_min,
+		                    speed_max, power_max, power_min, start_ideal_range_km, end_ideal_range_km,
+		                    start_rated_range_km, end_rated_range_km, start_position_id, end_position_id,
+		                    start_geofence_id, end_geofence_id)
+		VALUES (1, 1, '2025-01-01 10:00:00', '2025-01-01 10:30:00', 100, 110, 10, 30,
+		        80, 50, -10, 400, 390, 350, 340, 1, 2, 1, 2),
+		       (2, 1, '2025-01-02 10:00:00', '2025-01-02 11:00:00', 110, 140, 30, 60,
+		        100, 60, -15, 390, 360, 340, 310, 1, 2, 2, 1),
+		       (3, 2, '2025-01-03 10:00:00', '2025-01-03 10:30:00', 200, 220, 20, 30,
+		        90, 50, -10, 400, 380, 350, 330, 3, 4, 1, 2),
+		       (4, 1, '2025-01-04 10:00:00', NULL, 140, NULL, NULL, NULL,
+		        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+		INSERT INTO charging_processes (id, car_id, position_id, geofence_id, start_date, end_date,
+		                               charge_energy_added, charge_energy_used, cost, start_ideal_range_km,
+		                               end_ideal_range_km, start_rated_range_km, end_rated_range_km,
+		                               start_battery_level, end_battery_level, duration_min, outside_temp_avg)
+		VALUES (1, 1, 1, 1, '2025-01-01 12:00:00', '2025-01-01 13:00:00', 20, 22, 5,
+		        200, 300, 180, 280, 40, 70, 60, 10),
+		       (2, 1, 2, 2, '2025-01-02 12:00:00', '2025-01-02 12:30:00', 10, 8, NULL,
+		        300, 350, 280, 330, 70, 85, 30, 20),
+		       (3, 2, 3, 1, '2025-01-03 12:00:00', '2025-01-03 13:00:00', 15, 16, 3,
+		        200, 250, 180, 230, 40, 60, 60, 10),
+		       (4, 1, 2, 1, '2025-01-04 12:00:00', NULL, NULL, NULL, NULL,
+		        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+		INSERT INTO updates (id, car_id, start_date, end_date, version)
+		VALUES (1, 1, '2025-01-01 01:00:00', '2025-01-01 02:00:00', '2025.1'),
+		       (2, 1, '2025-01-02 01:00:00', '2025-01-02 02:00:00', '2025.2'),
+		       (3, 1, '2025-01-03 01:00:00', NULL, '2025.3'),
+		       (4, 1, '2025-01-04 01:00:00', '2025-01-04 02:00:00', NULL),
+		       (5, 2, '2025-01-05 01:00:00', '2025-01-05 02:00:00', '2025.5');
+	`)
+	if err != nil {
+		t.Fatalf("load integration fixtures: %v", err)
+	}
+
+	previousDB, previousTimezone := db, appUsersTimezone
+	db, appUsersTimezone = testDB, time.UTC
+	t.Cleanup(func() { db, appUsersTimezone = previousDB, previousTimezone })
+
+	router := gin.New()
+	router.GET("/api/v1/cars", TeslaMateAPICarsV1)
+	router.GET("/api/v1/cars/:CarID", TeslaMateAPICarsV1)
+	router.GET("/api/v1/cars/:CarID/drives", TeslaMateAPICarsDrivesV1)
+	router.GET("/api/v1/cars/:CarID/charges", TeslaMateAPICarsChargesV1)
+	router.GET("/api/v1/cars/:CarID/updates", TeslaMateAPICarsUpdatesV1)
+	router.GET("/api/v1/globalsettings", TeslaMateAPIGlobalsettingsV1)
+
+	t.Run("cars list and selection", func(t *testing.T) {
+		tests := []struct {
+			path string
+			want []int
+		}{
+			{"/api/v1/cars", []int{1, 2}},
+			{"/api/v1/cars/2", []int{2}},
+			{"/api/v1/cars/999", nil},
+		}
+		for _, tt := range tests {
+			t.Run(tt.path, func(t *testing.T) {
+				var response struct {
+					Data struct {
+						Cars []struct {
+							ID    int    `json:"car_id"`
+							Name  string `json:"name"`
+							Stats struct {
+								Drives int `json:"total_drives"`
+							} `json:"teslamate_stats"`
+						} `json:"cars"`
+					} `json:"data"`
+					Error string `json:"error"`
+				}
+				readIntegrationResponse(t, router, tt.path, &response)
+				if response.Error != "" {
+					t.Fatalf("API error: %s", response.Error)
+				}
+				var ids []int
+				for _, car := range response.Data.Cars {
+					ids = append(ids, car.ID)
+					if car.ID == 1 && (car.Name != "First" || car.Stats.Drives != 3) {
+						t.Errorf("first car: %+v", car)
+					}
+				}
+				if !reflect.DeepEqual(ids, tt.want) {
+					t.Errorf("car IDs = %v, want %v", ids, tt.want)
+				}
+			})
+		}
+	})
+
+	t.Run("drive filtering and pagination", func(t *testing.T) {
+		tests := []struct {
+			path string
+			want []int
+		}{
+			{"/api/v1/cars/1/drives", []int{2, 1}},
+			{"/api/v1/cars/2/drives", []int{3}},
+			{"/api/v1/cars/1/drives?show=1&page=2", []int{1}},
+			{"/api/v1/cars/1/drives?minDistance=15&maxDistance=35", []int{2}},
+			{"/api/v1/cars/1/drives?startDate=2025-01-02T00:00:00Z", []int{2}},
+			{"/api/v1/cars/1/drives?endDate=2025-01-02T00:00:00Z", []int{1}},
+			{"/api/v1/cars/1/drives?location=work", []int{2, 1}},
+			{"/api/v1/cars/1/drives?location=unknown", nil},
+		}
+		for _, tt := range tests {
+			t.Run(tt.path, func(t *testing.T) {
+				var response struct {
+					Data struct {
+						Drives []struct {
+							ID           int     `json:"drive_id"`
+							StartAddress string  `json:"start_address"`
+							EndAddress   string  `json:"end_address"`
+							Duration     string  `json:"duration_str"`
+							Energy       float64 `json:"energy_consumed_net"`
+						} `json:"drives"`
+						Units struct {
+							Length      string `json:"unit_of_length"`
+							Temperature string `json:"unit_of_temperature"`
+						} `json:"units"`
+					} `json:"data"`
+					Error string `json:"error"`
+				}
+				readIntegrationResponse(t, router, tt.path, &response)
+				if response.Error != "" {
+					t.Fatalf("API error: %s", response.Error)
+				}
+				var ids []int
+				for _, drive := range response.Data.Drives {
+					ids = append(ids, drive.ID)
+					if drive.ID == 2 && (drive.StartAddress != "Work" || drive.EndAddress != "Home" ||
+						drive.Duration != "01:00" || drive.Energy != 4.5 ||
+						response.Data.Units.Length != "km" || response.Data.Units.Temperature != "C") {
+						t.Errorf("unexpected drive or units: %+v, %+v", drive, response.Data.Units)
+					}
+				}
+				if !reflect.DeepEqual(ids, tt.want) {
+					t.Errorf("drive IDs = %v, want %v", ids, tt.want)
+				}
+			})
+		}
+	})
+
+	t.Run("charge filtering and pagination", func(t *testing.T) {
+		tests := []struct {
+			path string
+			want []int
+		}{
+			{"/api/v1/cars/1/charges", []int{2, 1}},
+			{"/api/v1/cars/2/charges", []int{3}},
+			{"/api/v1/cars/99/charges", nil},
+			{"/api/v1/cars/1/charges?show=1&page=2", []int{1}},
+			{"/api/v1/cars/1/charges?startDate=2025-01-02T00:00:00Z", []int{2}},
+			{"/api/v1/cars/1/charges?endDate=2025-01-02T00:00:00Z", []int{1}},
+			{"/api/v1/cars/1/charges?location=home", []int{1}},
+			{"/api/v1/cars/1/charges?location=unknown", nil},
+		}
+		for _, tt := range tests {
+			t.Run(tt.path, func(t *testing.T) {
+				var response struct {
+					Data struct {
+						Charges []struct {
+							ID       int     `json:"charge_id"`
+							Address  string  `json:"address"`
+							Added    float64 `json:"charge_energy_added"`
+							Used     float64 `json:"charge_energy_used"`
+							Cost     float64 `json:"cost"`
+							Duration string  `json:"duration_str"`
+						} `json:"charges"`
+					} `json:"data"`
+					Error string `json:"error"`
+				}
+				readIntegrationResponse(t, router, tt.path, &response)
+				if response.Error != "" {
+					t.Fatalf("API error: %s", response.Error)
+				}
+				var ids []int
+				for _, charge := range response.Data.Charges {
+					ids = append(ids, charge.ID)
+					if charge.ID == 2 && (charge.Address != "Work" || charge.Added != 10 ||
+						charge.Used != 10 || charge.Cost != 0 || charge.Duration != "00:30") {
+						t.Errorf("unexpected charge: %+v", charge)
+					}
+				}
+				if !reflect.DeepEqual(ids, tt.want) {
+					t.Errorf("charge IDs = %v, want %v", ids, tt.want)
+				}
+			})
+		}
+		var invalid struct {
+			Error string `json:"error"`
+		}
+		readIntegrationResponse(t, router, "/api/v1/cars/1/charges?startDate=invalid", &invalid)
+		if invalid.Error != "Invalid date format." {
+			t.Errorf("invalid date error = %q", invalid.Error)
+		}
+	})
+
+	t.Run("completed updates and pagination", func(t *testing.T) {
+		tests := []struct {
+			path string
+			want []string
+		}{
+			{"/api/v1/cars/1/updates", []string{"2025.2", "2025.1"}},
+			{"/api/v1/cars/1/updates?show=1&page=2", []string{"2025.1"}},
+			{"/api/v1/cars/2/updates", []string{"2025.5"}},
+			{"/api/v1/cars/99/updates", nil},
+		}
+		for _, tt := range tests {
+			t.Run(tt.path, func(t *testing.T) {
+				var response struct {
+					Data struct {
+						Updates []struct {
+							Version string `json:"version"`
+						} `json:"updates"`
+					} `json:"data"`
+					Error string `json:"error"`
+				}
+				readIntegrationResponse(t, router, tt.path, &response)
+				if response.Error != "" {
+					t.Fatalf("API error: %s", response.Error)
+				}
+				var versions []string
+				for _, update := range response.Data.Updates {
+					versions = append(versions, update.Version)
+				}
+				if !reflect.DeepEqual(versions, tt.want) {
+					t.Errorf("update versions = %v, want %v", versions, tt.want)
+				}
+			})
+		}
+	})
+
+	t.Run("global settings", func(t *testing.T) {
+		var response struct {
+			Data struct {
+				Settings struct {
+					ID    int `json:"setting_id"`
+					Units struct {
+						Length      string `json:"unit_of_length"`
+						Temperature string `json:"unit_of_temperature"`
+					} `json:"teslamate_units"`
+					URLs struct {
+						BaseURL    string `json:"base_url"`
+						GrafanaURL string `json:"grafana_url"`
+					} `json:"teslamate_urls"`
+				} `json:"settings"`
+			} `json:"data"`
+			Error string `json:"error"`
+		}
+		readIntegrationResponse(t, router, "/api/v1/globalsettings", &response)
+		settings := response.Data.Settings
+		if response.Error != "" || settings.ID != 1 || settings.Units.Length != "km" ||
+			settings.Units.Temperature != "C" || settings.URLs.BaseURL != "https://teslamate.example" ||
+			settings.URLs.GrafanaURL != "https://grafana.example" {
+			t.Errorf("unexpected settings response: %+v", response)
+		}
+	})
+
+	t.Run("missing global settings", func(t *testing.T) {
+		if _, err := testDB.Exec("SAVEPOINT missing_settings"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := testDB.Exec("ROLLBACK TO SAVEPOINT missing_settings"); err != nil {
+				t.Errorf("restore settings: %v", err)
+			}
+		})
+		if _, err := testDB.Exec("DELETE FROM settings"); err != nil {
+			t.Fatal(err)
+		}
+		var response struct {
+			Error string `json:"error"`
+		}
+		readIntegrationResponse(t, router, "/api/v1/globalsettings", &response)
+		if response.Error != "No rows were returned!" {
+			t.Errorf("missing settings error = %q", response.Error)
+		}
+	})
+
+	t.Run("imperial distance and temperature", func(t *testing.T) {
+		if _, err := testDB.Exec("SAVEPOINT imperial_units"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := testDB.Exec("ROLLBACK TO SAVEPOINT imperial_units"); err != nil {
+				t.Errorf("restore units: %v", err)
+			}
+		})
+		if _, err := testDB.Exec("UPDATE settings SET unit_of_length = 'mi', unit_of_temperature = 'F'"); err != nil {
+			t.Fatal(err)
+		}
+		var drives struct {
+			Data struct {
+				Drives []struct {
+					ID       int `json:"drive_id"`
+					Odometer struct {
+						Distance float64 `json:"odometer_distance"`
+					} `json:"odometer_details"`
+				} `json:"drives"`
+			} `json:"data"`
+			Error string `json:"error"`
+		}
+		readIntegrationResponse(t, router, "/api/v1/cars/1/drives?minDistance=12&maxDistance=20", &drives)
+		if drives.Error != "" || len(drives.Data.Drives) != 1 || drives.Data.Drives[0].ID != 2 {
+			t.Fatalf("unexpected filtered drives: %+v", drives)
+		}
+		if got := drives.Data.Drives[0].Odometer.Distance; math.Abs(got-18.64113577) > 0.00001 {
+			t.Errorf("distance = %v miles, want 18.64113577", got)
+		}
+		var charges struct {
+			Data struct {
+				Charges []struct {
+					ID          int     `json:"charge_id"`
+					OutsideTemp float64 `json:"outside_temp_avg"`
+				} `json:"charges"`
+			} `json:"data"`
+			Error string `json:"error"`
+		}
+		readIntegrationResponse(t, router, "/api/v1/cars/1/charges?location=work", &charges)
+		if charges.Error != "" || len(charges.Data.Charges) != 1 ||
+			charges.Data.Charges[0].ID != 2 || charges.Data.Charges[0].OutsideTemp != 68 {
+			t.Errorf("unexpected converted charges: %+v", charges)
+		}
+	})
+}
+
+func readIntegrationResponse(t *testing.T, router *gin.Engine, path string, response interface{}) {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("%s returned status %d: %s", path, recorder.Code, recorder.Body.String())
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), response); err != nil {
+		t.Fatalf("decode %s: %v", path, err)
+	}
+}

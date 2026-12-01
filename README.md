@@ -38,6 +38,14 @@ go tool -modfile=tools/go.mod gocover-cobertura < coverage.out > coverage.xml
 
 GitHub Actions runs the tests for pull requests and pushes to `main`. For Codecov uploads, configure the `CODECOV_TOKEN` repository secret. Fork pull requests run the tests but skip coverage uploads because they do not have the required secrets. The GitHub Code Quality upload job is disabled because the feature is not currently available for this repository.
 
+The CI suite also runs PostgreSQL integration tests against a disposable database initialized with the TeslaMate 4.5.0 migrations. To run them locally, migrate a dedicated test database with the same TeslaMate version, then run:
+
+```sh
+TEST_DATABASE_URL='postgres://teslamate:password@localhost:5432/teslamate_test?sslmode=disable' go test -tags=integration -race ./...
+```
+
+Use a test database only. The tests create temporary tables based on the migrated schema and roll back their fixtures.
+
 ## How to use
 
 You can either use it in a Docker container or go download the code and deploy it yourself on any server.
