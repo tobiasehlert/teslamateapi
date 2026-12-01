@@ -3,7 +3,7 @@ module github.com/tobiasehlert/teslamateapi
 go 1.26.10
 
 require (
-	github.com/eclipse/paho.mqtt.golang v1.5.1
+	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/gin-gonic/gin v1.12.0
 	github.com/lib/pq v1.12.3
 	github.com/thanhpk/randstr v1.0.7
