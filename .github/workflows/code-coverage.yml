@@ -17,6 +17,20 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: teslamate
+          POSTGRES_PASSWORD: integration-test-only
+          POSTGRES_DB: teslamate
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U teslamate -d teslamate"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -28,8 +42,24 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Apply TeslaMate migrations
+        env:
+          DATABASE_PORT: ${{ job.services.postgres.ports[5432] }}
+        run: |
+          docker run --rm --network host \
+            -e DATABASE_USER=teslamate \
+            -e DATABASE_PASS=integration-test-only \
+            -e DATABASE_NAME=teslamate \
+            -e DATABASE_HOST=127.0.0.1 \
+            -e DATABASE_PORT \
+            -e MQTT_HOST=localhost \
+            -e ENCRYPTION_KEY=integration-test-only \
+            teslamate/teslamate:4.5.0 /bin/true
+
       - name: Run tests with coverage
-        run: go test -race -coverprofile=coverage.out -covermode=atomic ./...
+        env:
+          TEST_DATABASE_URL: postgres://teslamate:integration-test-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/teslamate?sslmode=disable
+        run: go test -tags=integration -race -coverprofile=coverage.out -covermode=atomic ./...
 
       - name: Convert coverage report to Cobertura
         run: go tool -modfile=tools/go.mod gocover-cobertura < coverage.out > coverage.xml
