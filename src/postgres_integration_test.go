@@ -201,189 +201,189 @@ func TestPostgresEndpoints(t *testing.T) {
 					t.Errorf("drive IDs = %v, want %v", ids, tt.want)
 				}
 			})
+		}
+	})
 
-			t.Run("charge filtering and pagination", func(t *testing.T) {
-				tests := []struct {
-					path string
-					want []int
-				}{
-					{"/api/v1/cars/1/charges", []int{2, 1}},
-					{"/api/v1/cars/2/charges", []int{3}},
-					{"/api/v1/cars/99/charges", nil},
-					{"/api/v1/cars/1/charges?show=1&page=2", []int{1}},
-					{"/api/v1/cars/1/charges?startDate=2025-01-02T00:00:00Z", []int{2}},
-					{"/api/v1/cars/1/charges?endDate=2025-01-02T00:00:00Z", []int{1}},
-					{"/api/v1/cars/1/charges?location=home", []int{1}},
-					{"/api/v1/cars/1/charges?location=unknown", nil},
-				}
-				for _, tt := range tests {
-					t.Run(tt.path, func(t *testing.T) {
-						var response struct {
-							Data struct {
-								Charges []struct {
-									ID       int     `json:"charge_id"`
-									Address  string  `json:"address"`
-									Added    float64 `json:"charge_energy_added"`
-									Used     float64 `json:"charge_energy_used"`
-									Cost     float64 `json:"cost"`
-									Duration string  `json:"duration_str"`
-								} `json:"charges"`
-							} `json:"data"`
-							Error string `json:"error"`
-						}
-						readIntegrationResponse(t, router, tt.path, &response)
-						if response.Error != "" {
-							t.Fatalf("API error: %s", response.Error)
-						}
-						var ids []int
-						for _, charge := range response.Data.Charges {
-							ids = append(ids, charge.ID)
-							if charge.ID == 2 && (charge.Address != "Work" || charge.Added != 10 ||
-								charge.Used != 10 || charge.Cost != 0 || charge.Duration != "00:30") {
-								t.Errorf("unexpected charge: %+v", charge)
-							}
-						}
-						if !reflect.DeepEqual(ids, tt.want) {
-							t.Errorf("charge IDs = %v, want %v", ids, tt.want)
-						}
-					})
-				}
-				var invalid struct {
-					Error string `json:"error"`
-				}
-				readIntegrationResponse(t, router, "/api/v1/cars/1/charges?startDate=invalid", &invalid)
-				if invalid.Error != "Invalid date format." {
-					t.Errorf("invalid date error = %q", invalid.Error)
-				}
-			})
-
-			t.Run("completed updates and pagination", func(t *testing.T) {
-				tests := []struct {
-					path string
-					want []string
-				}{
-					{"/api/v1/cars/1/updates", []string{"2025.2", "2025.1"}},
-					{"/api/v1/cars/1/updates?show=1&page=2", []string{"2025.1"}},
-					{"/api/v1/cars/2/updates", []string{"2025.5"}},
-					{"/api/v1/cars/99/updates", nil},
-				}
-				for _, tt := range tests {
-					t.Run(tt.path, func(t *testing.T) {
-						var response struct {
-							Data struct {
-								Updates []struct {
-									Version string `json:"version"`
-								} `json:"updates"`
-							} `json:"data"`
-							Error string `json:"error"`
-						}
-						readIntegrationResponse(t, router, tt.path, &response)
-						if response.Error != "" {
-							t.Fatalf("API error: %s", response.Error)
-						}
-						var versions []string
-						for _, update := range response.Data.Updates {
-							versions = append(versions, update.Version)
-						}
-						if !reflect.DeepEqual(versions, tt.want) {
-							t.Errorf("update versions = %v, want %v", versions, tt.want)
-						}
-					})
-				}
-			})
-
-			t.Run("global settings", func(t *testing.T) {
+	t.Run("charge filtering and pagination", func(t *testing.T) {
+		tests := []struct {
+			path string
+			want []int
+		}{
+			{"/api/v1/cars/1/charges", []int{2, 1}},
+			{"/api/v1/cars/2/charges", []int{3}},
+			{"/api/v1/cars/99/charges", nil},
+			{"/api/v1/cars/1/charges?show=1&page=2", []int{1}},
+			{"/api/v1/cars/1/charges?startDate=2025-01-02T00:00:00Z", []int{2}},
+			{"/api/v1/cars/1/charges?endDate=2025-01-02T00:00:00Z", []int{1}},
+			{"/api/v1/cars/1/charges?location=home", []int{1}},
+			{"/api/v1/cars/1/charges?location=unknown", nil},
+		}
+		for _, tt := range tests {
+			t.Run(tt.path, func(t *testing.T) {
 				var response struct {
-					Data struct {
-						Settings struct {
-							ID    int `json:"setting_id"`
-							Units struct {
-								Length      string `json:"unit_of_length"`
-								Temperature string `json:"unit_of_temperature"`
-							} `json:"teslamate_units"`
-							URLs struct {
-								BaseURL    string `json:"base_url"`
-								GrafanaURL string `json:"grafana_url"`
-							} `json:"teslamate_urls"`
-						} `json:"settings"`
-					} `json:"data"`
-					Error string `json:"error"`
-				}
-				readIntegrationResponse(t, router, "/api/v1/globalsettings", &response)
-				settings := response.Data.Settings
-				if response.Error != "" || settings.ID != 1 || settings.Units.Length != "km" ||
-					settings.Units.Temperature != "C" || settings.URLs.BaseURL != "https://teslamate.example" ||
-					settings.URLs.GrafanaURL != "https://grafana.example" {
-					t.Errorf("unexpected settings response: %+v", response)
-				}
-			})
-
-			t.Run("missing global settings", func(t *testing.T) {
-				if _, err := testDB.Exec("SAVEPOINT missing_settings"); err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() {
-					if _, err := testDB.Exec("ROLLBACK TO SAVEPOINT missing_settings"); err != nil {
-						t.Errorf("restore settings: %v", err)
-					}
-				})
-				if _, err := testDB.Exec("DELETE FROM settings"); err != nil {
-					t.Fatal(err)
-				}
-				var response struct {
-					Error string `json:"error"`
-				}
-				readIntegrationResponse(t, router, "/api/v1/globalsettings", &response)
-				if response.Error != "No rows were returned!" {
-					t.Errorf("missing settings error = %q", response.Error)
-				}
-			})
-
-			t.Run("imperial distance and temperature", func(t *testing.T) {
-				if _, err := testDB.Exec("SAVEPOINT imperial_units"); err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() {
-					if _, err := testDB.Exec("ROLLBACK TO SAVEPOINT imperial_units"); err != nil {
-						t.Errorf("restore units: %v", err)
-					}
-				})
-				if _, err := testDB.Exec("UPDATE settings SET unit_of_length = 'mi', unit_of_temperature = 'F'"); err != nil {
-					t.Fatal(err)
-				}
-				var drives struct {
-					Data struct {
-						Drives []struct {
-							ID       int `json:"drive_id"`
-							Odometer struct {
-								Distance float64 `json:"odometer_distance"`
-							} `json:"odometer_details"`
-						} `json:"drives"`
-					} `json:"data"`
-					Error string `json:"error"`
-				}
-				readIntegrationResponse(t, router, "/api/v1/cars/1/drives?minDistance=12&maxDistance=20", &drives)
-				if drives.Error != "" || len(drives.Data.Drives) != 1 || drives.Data.Drives[0].ID != 2 {
-					t.Fatalf("unexpected filtered drives: %+v", drives)
-				}
-				if got := drives.Data.Drives[0].Odometer.Distance; math.Abs(got-18.64113577) > 0.00001 {
-					t.Errorf("distance = %v miles, want 18.64113577", got)
-				}
-				var charges struct {
 					Data struct {
 						Charges []struct {
-							ID          int     `json:"charge_id"`
-							OutsideTemp float64 `json:"outside_temp_avg"`
+							ID       int     `json:"charge_id"`
+							Address  string  `json:"address"`
+							Added    float64 `json:"charge_energy_added"`
+							Used     float64 `json:"charge_energy_used"`
+							Cost     float64 `json:"cost"`
+							Duration string  `json:"duration_str"`
 						} `json:"charges"`
 					} `json:"data"`
 					Error string `json:"error"`
 				}
-				readIntegrationResponse(t, router, "/api/v1/cars/1/charges?location=work", &charges)
-				if charges.Error != "" || len(charges.Data.Charges) != 1 ||
-					charges.Data.Charges[0].ID != 2 || charges.Data.Charges[0].OutsideTemp != 68 {
-					t.Errorf("unexpected converted charges: %+v", charges)
+				readIntegrationResponse(t, router, tt.path, &response)
+				if response.Error != "" {
+					t.Fatalf("API error: %s", response.Error)
+				}
+				var ids []int
+				for _, charge := range response.Data.Charges {
+					ids = append(ids, charge.ID)
+					if charge.ID == 2 && (charge.Address != "Work" || charge.Added != 10 ||
+						charge.Used != 10 || charge.Cost != 0 || charge.Duration != "00:30") {
+						t.Errorf("unexpected charge: %+v", charge)
+					}
+				}
+				if !reflect.DeepEqual(ids, tt.want) {
+					t.Errorf("charge IDs = %v, want %v", ids, tt.want)
 				}
 			})
+		}
+		var invalid struct {
+			Error string `json:"error"`
+		}
+		readIntegrationResponse(t, router, "/api/v1/cars/1/charges?startDate=invalid", &invalid)
+		if invalid.Error != "Invalid date format." {
+			t.Errorf("invalid date error = %q", invalid.Error)
+		}
+	})
+
+	t.Run("completed updates and pagination", func(t *testing.T) {
+		tests := []struct {
+			path string
+			want []string
+		}{
+			{"/api/v1/cars/1/updates", []string{"2025.2", "2025.1"}},
+			{"/api/v1/cars/1/updates?show=1&page=2", []string{"2025.1"}},
+			{"/api/v1/cars/2/updates", []string{"2025.5"}},
+			{"/api/v1/cars/99/updates", nil},
+		}
+		for _, tt := range tests {
+			t.Run(tt.path, func(t *testing.T) {
+				var response struct {
+					Data struct {
+						Updates []struct {
+							Version string `json:"version"`
+						} `json:"updates"`
+					} `json:"data"`
+					Error string `json:"error"`
+				}
+				readIntegrationResponse(t, router, tt.path, &response)
+				if response.Error != "" {
+					t.Fatalf("API error: %s", response.Error)
+				}
+				var versions []string
+				for _, update := range response.Data.Updates {
+					versions = append(versions, update.Version)
+				}
+				if !reflect.DeepEqual(versions, tt.want) {
+					t.Errorf("update versions = %v, want %v", versions, tt.want)
+				}
+			})
+		}
+	})
+
+	t.Run("global settings", func(t *testing.T) {
+		var response struct {
+			Data struct {
+				Settings struct {
+					ID    int `json:"setting_id"`
+					Units struct {
+						Length      string `json:"unit_of_length"`
+						Temperature string `json:"unit_of_temperature"`
+					} `json:"teslamate_units"`
+					URLs struct {
+						BaseURL    string `json:"base_url"`
+						GrafanaURL string `json:"grafana_url"`
+					} `json:"teslamate_urls"`
+				} `json:"settings"`
+			} `json:"data"`
+			Error string `json:"error"`
+		}
+		readIntegrationResponse(t, router, "/api/v1/globalsettings", &response)
+		settings := response.Data.Settings
+		if response.Error != "" || settings.ID != 1 || settings.Units.Length != "km" ||
+			settings.Units.Temperature != "C" || settings.URLs.BaseURL != "https://teslamate.example" ||
+			settings.URLs.GrafanaURL != "https://grafana.example" {
+			t.Errorf("unexpected settings response: %+v", response)
+		}
+	})
+
+	t.Run("missing global settings", func(t *testing.T) {
+		if _, err := testDB.Exec("SAVEPOINT missing_settings"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := testDB.Exec("ROLLBACK TO SAVEPOINT missing_settings"); err != nil {
+				t.Errorf("restore settings: %v", err)
+			}
+		})
+		if _, err := testDB.Exec("DELETE FROM settings"); err != nil {
+			t.Fatal(err)
+		}
+		var response struct {
+			Error string `json:"error"`
+		}
+		readIntegrationResponse(t, router, "/api/v1/globalsettings", &response)
+		if response.Error != "No rows were returned!" {
+			t.Errorf("missing settings error = %q", response.Error)
+		}
+	})
+
+	t.Run("imperial distance and temperature", func(t *testing.T) {
+		if _, err := testDB.Exec("SAVEPOINT imperial_units"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := testDB.Exec("ROLLBACK TO SAVEPOINT imperial_units"); err != nil {
+				t.Errorf("restore units: %v", err)
+			}
+		})
+		if _, err := testDB.Exec("UPDATE settings SET unit_of_length = 'mi', unit_of_temperature = 'F'"); err != nil {
+			t.Fatal(err)
+		}
+		var drives struct {
+			Data struct {
+				Drives []struct {
+					ID       int `json:"drive_id"`
+					Odometer struct {
+						Distance float64 `json:"odometer_distance"`
+					} `json:"odometer_details"`
+				} `json:"drives"`
+			} `json:"data"`
+			Error string `json:"error"`
+		}
+		readIntegrationResponse(t, router, "/api/v1/cars/1/drives?minDistance=12&maxDistance=20", &drives)
+		if drives.Error != "" || len(drives.Data.Drives) != 1 || drives.Data.Drives[0].ID != 2 {
+			t.Fatalf("unexpected filtered drives: %+v", drives)
+		}
+		if got := drives.Data.Drives[0].Odometer.Distance; math.Abs(got-18.64113577) > 0.00001 {
+			t.Errorf("distance = %v miles, want 18.64113577", got)
+		}
+		var charges struct {
+			Data struct {
+				Charges []struct {
+					ID          int     `json:"charge_id"`
+					OutsideTemp float64 `json:"outside_temp_avg"`
+				} `json:"charges"`
+			} `json:"data"`
+			Error string `json:"error"`
+		}
+		readIntegrationResponse(t, router, "/api/v1/cars/1/charges?location=work", &charges)
+		if charges.Error != "" || len(charges.Data.Charges) != 1 ||
+			charges.Data.Charges[0].ID != 2 || charges.Data.Charges[0].OutsideTemp != 68 {
+			t.Errorf("unexpected converted charges: %+v", charges)
 		}
 	})
 }
