@@ -65,7 +65,8 @@ jobs:
 
   upload-github:
     needs: test
-    if: ${{ needs.test.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    # GitHub Code Quality is not currently available for this repository.
+    if: ${{ false && needs.test.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -36,7 +36,7 @@ go test -race -coverprofile=coverage.out -covermode=atomic ./...
 go tool -modfile=tools/go.mod gocover-cobertura < coverage.out > coverage.xml
 ```
 
-GitHub Actions runs the tests for pull requests and pushes to `main`. For coverage uploads, configure the `CODECOV_TOKEN` repository secret and enable GitHub Code Quality. Fork pull requests run the tests but skip coverage uploads because they do not have the required secrets or write permissions.
+GitHub Actions runs the tests for pull requests and pushes to `main`. For Codecov uploads, configure the `CODECOV_TOKEN` repository secret. Fork pull requests run the tests but skip coverage uploads because they do not have the required secrets. The GitHub Code Quality upload job is disabled because the feature is not currently available for this repository.
 
 ## How to use
 
