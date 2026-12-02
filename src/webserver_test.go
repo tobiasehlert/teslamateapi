@@ -5,6 +5,33 @@ import (
 	"time"
 )
 
+func TestConvertStringToFloat(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  float64
+	}{
+		{"nan", "NaN", 0},
+		{"positive infinity", "+Inf", 0},
+		{"negative infinity", "-Inf", 0},
+		{"infinity spelling", "Infinity", 0},
+		{"overflow", "1e999", 0},
+		{"invalid", "not a number", 0},
+		{"empty", "", 0},
+		{"positive finite", "21.5", 21.5},
+		{"negative finite", "-2.75", -2.75},
+		{"zero", "0", 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := convertStringToFloat(tt.input); got != tt.want {
+				t.Errorf("convertStringToFloat(%q) = %v, want %v", tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestParseDateParam(t *testing.T) {
 	previousTimezone := appUsersTimezone
 	t.Cleanup(func() { appUsersTimezone = previousTimezone })
