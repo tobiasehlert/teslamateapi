@@ -66,6 +66,37 @@ func TestStatusCacheMQTTMessages(t *testing.T) {
 	}
 }
 
+func TestStatusCacheNonFiniteMQTTValues(t *testing.T) {
+	cache := &statusCache{
+		topicScan: "teslamate/cars/%d/%s",
+		cache:     make(map[int]*statusInfo),
+	}
+	messages := []testMQTTMessage{
+		{"teslamate/cars/1/inside_temp", []byte("NaN")},
+		{"teslamate/cars/1/odometer", []byte("+Inf")},
+		{"teslamate/cars/1/tpms_pressure_fl", []byte("-Inf")},
+		{"teslamate/cars/1/outside_temp", []byte("12.5")},
+	}
+	for _, message := range messages {
+		cache.newMessage(nil, message)
+	}
+	stat := cache.cache[1]
+	if stat == nil {
+		t.Fatal("no cache entry for car 1")
+	}
+	if stat.MQTTDataInsideTemp != 0 || stat.MQTTDataOdometer != 0 ||
+		stat.MQTTDataTpmsPressureFL != 0 || stat.MQTTDataOutsideTemp != 12.5 {
+		t.Errorf("unexpected scalar status: %+v", stat)
+	}
+	if _, err := json.Marshal(stat); err != nil {
+		t.Fatalf("status cannot be encoded as JSON: %v", err)
+	}
+	cache.newMessage(nil, testMQTTMessage{"teslamate/cars/1/inside_temp", []byte("20.5")})
+	if stat.MQTTDataInsideTemp != 20.5 {
+		t.Errorf("inside temperature after valid update = %v, want 20.5", stat.MQTTDataInsideTemp)
+	}
+}
+
 func TestStatusCacheConcurrentMessages(t *testing.T) {
 	cache := &statusCache{
 		topicScan: "teslamate/cars/%d/%s",
