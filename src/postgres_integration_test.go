@@ -109,8 +109,55 @@ func TestPostgresEndpoints(t *testing.T) {
 	router.GET("/api/v1/cars/:CarID/drives", TeslaMateAPICarsDrivesV1)
 	router.GET("/api/v1/cars/:CarID/drives/:DriveID", TeslaMateAPICarsDrivesDetailsV1)
 	router.GET("/api/v1/cars/:CarID/charges", TeslaMateAPICarsChargesV1)
+	router.GET("/api/v1/cars/:CarID/charges/:ChargeID", TeslaMateAPICarsChargesDetailsV1)
 	router.GET("/api/v1/cars/:CarID/updates", TeslaMateAPICarsUpdatesV1)
 	router.GET("/api/v1/globalsettings", TeslaMateAPIGlobalsettingsV1)
+
+	t.Run("nullable charge detail strings", func(t *testing.T) {
+		if _, err := testDB.Exec("SAVEPOINT nullable_charge_strings"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := testDB.Exec("ROLLBACK TO SAVEPOINT nullable_charge_strings"); err != nil {
+				t.Error(err)
+			}
+		})
+		_, err := testDB.Exec(`
+			CREATE TEMP TABLE charges (LIKE public.charges INCLUDING DEFAULTS) ON COMMIT DROP;
+			INSERT INTO charges (id, charging_process_id, date, charge_energy_added, charger_power,
+			                     ideal_battery_range_km, conn_charge_cable, fast_charger_type)
+			VALUES (1, 1, '2025-01-01 12:00:00', 0, 0, 0, NULL, NULL),
+			       (2, 1, '2025-01-01 12:01:00', 0, 0, 0, '', ''),
+			       (3, 1, '2025-01-01 12:02:00', 0, 0, 0, 'IEC', 'Tesla');
+		`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var response struct {
+			Data struct {
+				Charge struct {
+					Details []struct {
+						Cable json.RawMessage `json:"conn_charge_cable"`
+						Fast  struct {
+							Type json.RawMessage `json:"fast_charger_type"`
+						} `json:"fast_charger_info"`
+					} `json:"charge_details"`
+				} `json:"charge"`
+			} `json:"data"`
+			Error string `json:"error"`
+		}
+		readIntegrationResponse(t, router, "/api/v1/cars/1/charges/1", &response)
+		details := response.Data.Charge.Details
+		if response.Error != "" || len(details) != 3 {
+			t.Fatalf("unexpected charge details: %+v", response)
+		}
+		for i, want := range [][2]string{{"null", "null"}, {`""`, `""`}, {`"IEC"`, `"Tesla"`}} {
+			if string(details[i].Cable) != want[0] || string(details[i].Fast.Type) != want[1] {
+				t.Errorf("detail %d: cable = %s, type = %s; want %s, %s",
+					i, details[i].Cable, details[i].Fast.Type, want[0], want[1])
+			}
+		}
+	})
 
 	t.Run("nullable drive battery levels", func(t *testing.T) {
 		if _, err := testDB.Exec("SAVEPOINT nullable_drive_battery"); err != nil {
