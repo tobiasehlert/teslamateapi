@@ -159,6 +159,74 @@ func TestPostgresEndpoints(t *testing.T) {
 		}
 	})
 
+	t.Run("nullable drive position fields", func(t *testing.T) {
+		if _, err := testDB.Exec("SAVEPOINT nullable_drive_positions"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := testDB.Exec("ROLLBACK TO SAVEPOINT nullable_drive_positions"); err != nil {
+				t.Error(err)
+			}
+		})
+		_, err := testDB.Exec(`
+			UPDATE positions SET drive_id = 1, power = NULL, odometer = NULL, battery_level = NULL WHERE id = 1;
+			UPDATE positions SET drive_id = 1, power = 42, odometer = 110, battery_level = 80 WHERE id = 2;
+			INSERT INTO positions (id, car_id, drive_id, date, latitude, longitude, power, odometer, battery_level)
+			VALUES (5, 1, 1, '2025-01-01', 59, 18, 0, 0, 0);
+		`)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, tt := range []struct {
+			unit         string
+			wantOdometer float64
+		}{
+			{"km", 110},
+			{"mi", 68.3508311461063},
+		} {
+			t.Run(tt.unit, func(t *testing.T) {
+				if _, err := testDB.Exec("UPDATE settings SET unit_of_length = $1 WHERE id = 1", tt.unit); err != nil {
+					t.Fatal(err)
+				}
+				var response struct {
+					Data struct {
+						Drive struct {
+							Details []struct {
+								ID       int             `json:"detail_id"`
+								Power    json.RawMessage `json:"power"`
+								Odometer json.RawMessage `json:"odometer"`
+								Battery  json.RawMessage `json:"battery_level"`
+							} `json:"drive_details"`
+						} `json:"drive"`
+					} `json:"data"`
+					Error string `json:"error"`
+				}
+				readIntegrationResponse(t, router, "/api/v1/cars/1/drives/1", &response)
+				details := response.Data.Drive.Details
+				if response.Error != "" || len(details) != 3 {
+					t.Fatalf("unexpected drive details: %+v", response)
+				}
+				if details[0].ID != 1 || string(details[0].Power) != "null" ||
+					string(details[0].Odometer) != "null" || string(details[0].Battery) != "null" {
+					t.Errorf("missing position values were not null: %+v", details[0])
+				}
+				var odometer float64
+				if err := json.Unmarshal(details[1].Odometer, &odometer); err != nil {
+					t.Fatalf("decode odometer: %v", err)
+				}
+				if details[1].ID != 2 || string(details[1].Power) != "42" ||
+					string(details[1].Battery) != "80" || math.Abs(odometer-tt.wantOdometer) > 1e-9 {
+					t.Errorf("unexpected populated position: %+v, odometer = %v", details[1], odometer)
+				}
+				if details[2].ID != 5 || string(details[2].Power) != "0" ||
+					string(details[2].Odometer) != "0" || string(details[2].Battery) != "0" {
+					t.Errorf("zero position values were not preserved: %+v", details[2])
+				}
+			})
+		}
+	})
+
 	t.Run("nullable drive battery levels", func(t *testing.T) {
 		if _, err := testDB.Exec("SAVEPOINT nullable_drive_battery"); err != nil {
 			t.Fatal(err)
