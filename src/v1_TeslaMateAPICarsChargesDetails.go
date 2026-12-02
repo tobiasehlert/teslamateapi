@@ -48,7 +48,7 @@ func TeslaMateAPICarsChargesDetailsV1(c *gin.Context) {
 	type FastChargerInfo struct {
 		FastChargerPresent NullBool   `json:"fast_charger_present"` // bool (nullable)
 		FastChargerBrand   NullString `json:"fast_charger_brand"`   // string
-		FastChargerType    NullString `json:"fast_charger_type"`    // string (nullable)
+		FastChargerType    *string    `json:"fast_charger_type"`    // string (nullable)
 
 	}
 	// BatteryInfo struct - child of ChargeDetails
@@ -69,7 +69,7 @@ func TeslaMateAPICarsChargesDetailsV1(c *gin.Context) {
 		NotEnoughPowerToHeat NullBool        `json:"not_enough_power_to_heat"` // bool
 		ChargerDetails       ChargerDetails  `json:"charger_details"`          // struct
 		BatteryInfo          BatteryInfo     `json:"battery_info"`             // struct
-		ConnChargeCable      NullString      `json:"conn_charge_cable"`        // string (nullable)
+		ConnChargeCable      *string         `json:"conn_charge_cable"`        // string (nullable)
 		FastChargerInfo      FastChargerInfo `json:"fast_charger_info"`        // struct
 		OutsideTemp          NullFloat64     `json:"outside_temp"`             // float64 (nullable)
 	}
