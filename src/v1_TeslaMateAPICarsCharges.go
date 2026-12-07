@@ -100,16 +100,15 @@ func TeslaMateAPICarsChargesV1(c *gin.Context) {
 	}
 	ResultPage = (ResultPage * ResultShow)
 
-	addressExpr := "COALESCE(geofence.name, CONCAT_WS(', ', COALESCE(address.name, nullif(CONCAT_WS(' ', address.road, address.house_number), '')), address.city))"
+	const addressExpr = "COALESCE(geofence.name, CONCAT_WS(', ', COALESCE(address.name, nullif(CONCAT_WS(' ', address.road, address.house_number), '')), address.city))"
 
 	// getting data from database
-	query := fmt.Sprintf(
-		`
+	const selectColumns = `
 		SELECT
 			charging_processes.id AS charge_id,
 			charging_processes.start_date,
 			charging_processes.end_date,
-			%s AS address,
+			` + addressExpr + ` AS address,
 			COALESCE(charge_energy_added, 0) AS charge_energy_added,
 			COALESCE(GREATEST(charge_energy_used, charge_energy_added), 0) AS charge_energy_used,
 			COALESCE(cost, 0) AS cost,
@@ -127,15 +126,16 @@ func TeslaMateAPICarsChargesV1(c *gin.Context) {
 			position.longitude,
 			(SELECT unit_of_length FROM settings LIMIT 1) as unit_of_length,
 			(SELECT unit_of_temperature FROM settings LIMIT 1) as unit_of_temperature,
-			cars.name
-		FROM charging_processes
-		LEFT JOIN cars ON car_id = cars.id
+			(SELECT name FROM cars WHERE id = $1)`
+	const joins = `
 		LEFT JOIN addresses address ON address_id = address.id
 		LEFT JOIN positions position ON position_id = position.id
+		LEFT JOIN geofences geofence ON geofence_id = geofence.id`
+	const fastJoins = `
+		LEFT JOIN addresses address ON address_id = address.id
 		LEFT JOIN geofences geofence ON geofence_id = geofence.id
-		WHERE charging_processes.car_id=$1 AND charging_processes.end_date IS NOT NULL`,
-		addressExpr,
-	)
+		LEFT JOIN LATERAL (SELECT odometer, latitude, longitude FROM positions WHERE id = charging_processes.position_id LIMIT 1) position ON true`
+	filters := " WHERE charging_processes.car_id=$1 AND charging_processes.end_date IS NOT NULL"
 
 	// Parameters to be passed to the query
 	var queryParams []any
@@ -144,26 +144,30 @@ func TeslaMateAPICarsChargesV1(c *gin.Context) {
 
 	// Add date filtering if provided
 	if parsedStartDate != "" {
-		query += fmt.Sprintf(" AND charging_processes.start_date >= $%d", paramIndex)
+		filters += fmt.Sprintf(" AND charging_processes.start_date >= $%d", paramIndex)
 		queryParams = append(queryParams, parsedStartDate)
 		paramIndex++
 	}
 	if parsedEndDate != "" {
-		query += fmt.Sprintf(" AND charging_processes.end_date <= $%d", paramIndex)
+		filters += fmt.Sprintf(" AND charging_processes.end_date <= $%d", paramIndex)
 		queryParams = append(queryParams, parsedEndDate)
 		paramIndex++
 	}
 
 	// Add location filtering if provided
 	if locationParam != "" {
-		query += fmt.Sprintf(" AND %s ILIKE $%d", addressExpr, paramIndex)
+		filters += fmt.Sprintf(" AND %s ILIKE $%d", addressExpr, paramIndex)
 		queryParams = append(queryParams, "%"+locationParam+"%")
 		paramIndex++
 	}
 
-	query += fmt.Sprintf(`
-        ORDER BY start_date DESC
-        LIMIT $%d OFFSET $%d;`, paramIndex, paramIndex+1)
+	pagination := fmt.Sprintf(" ORDER BY start_date DESC LIMIT $%d OFFSET $%d", paramIndex, paramIndex+1)
+	var query string
+	if locationParam == "" {
+		query = selectColumns + " FROM (SELECT * FROM charging_processes" + filters + pagination + ") AS charging_processes" + fastJoins + " ORDER BY charging_processes.start_date DESC"
+	} else {
+		query = selectColumns + " FROM charging_processes" + joins + filters + pagination
+	}
 
 	queryParams = append(queryParams, ResultShow, ResultPage)
 
@@ -234,6 +238,9 @@ func TeslaMateAPICarsChargesV1(c *gin.Context) {
 		}
 
 		// appending charge to ChargesData
+		if ChargesData == nil {
+			ChargesData = make([]Charges, 0, min(ResultShow, 100))
+		}
 		ChargesData = append(ChargesData, charge)
 	}
 

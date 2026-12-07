@@ -123,7 +123,7 @@ func TeslaMateAPICarsChargesDetailsV1(c *gin.Context) {
 			charging_processes.id AS charge_id,
 			charging_processes.start_date,
 			charging_processes.end_date,
-			COALESCE(geofence.name, CONCAT_WS(', ', COALESCE(address.name, nullif(CONCAT_WS(' ', address.road, address.house_number), '')), address.city)) AS address,
+			COALESCE((SELECT name FROM geofences WHERE id = charging_processes.geofence_id), CONCAT_WS(', ', COALESCE(address.name, nullif(CONCAT_WS(' ', address.road, address.house_number), '')), address.city)) AS address,
 			COALESCE(charging_processes.charge_energy_added, 0) AS charge_energy_added,
 			COALESCE(GREATEST(charge_energy_used, charging_processes.charge_energy_added), 0) AS charge_energy_used,
 			COALESCE(cost, 0) AS cost,
@@ -141,13 +141,10 @@ func TeslaMateAPICarsChargesDetailsV1(c *gin.Context) {
 			position.longitude,
 			(SELECT unit_of_length FROM settings LIMIT 1) as unit_of_length,
 			(SELECT unit_of_temperature FROM settings LIMIT 1) as unit_of_temperature,
-			cars.name
+			(SELECT name FROM cars WHERE id = charging_processes.car_id)
 		FROM charging_processes
-		LEFT JOIN cars ON car_id = cars.id
 		LEFT JOIN addresses address ON address_id = address.id
 		LEFT JOIN positions position ON position_id = position.id
-		LEFT JOIN geofences geofence ON geofence_id = geofence.id
-		LEFT JOIN charges ON charging_processes.id = charges.id
 		WHERE charging_processes.car_id=$1 AND charging_processes.id=$2 AND charging_processes.end_date IS NOT NULL
 		ORDER BY start_date DESC;`
 	row := db.QueryRow(query, CarID, ChargeID)

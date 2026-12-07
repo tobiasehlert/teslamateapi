@@ -1,6 +1,8 @@
 package main
 
 import (
+	"database/sql"
+
 	"github.com/gin-gonic/gin"
 	_ "github.com/lib/pq"
 )
@@ -76,7 +78,7 @@ func TeslaMateAPICarsV1(c *gin.Context) {
 	var CarsData []Cars
 
 	// getting data from database
-	query := `
+	const baseQuery = `
 		SELECT
 			cars.id,
 			eid,
@@ -100,9 +102,19 @@ func TeslaMateAPICarsV1(c *gin.Context) {
 			(SELECT COUNT(*) FROM drives WHERE car_id=cars.id) as total_drives,
 			(SELECT COUNT(*) FROM updates WHERE car_id=cars.id) as total_charges
 		FROM cars
-		LEFT JOIN car_settings ON cars.id = car_settings.id
-		ORDER BY id;`
-	rows, err := db.Query(query)
+		LEFT JOIN car_settings ON cars.id = car_settings.id`
+
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if len(ParamCarID) == 0 {
+		rows, err = db.Query(baseQuery + " ORDER BY id;")
+	} else if CarID != 0 {
+		rows, err = db.Query(baseQuery+" WHERE cars.id = $1;", CarID)
+	} else {
+		rows, err = db.Query(baseQuery + " WHERE false;")
+	}
 
 	// checking for errors in query
 	if err != nil {

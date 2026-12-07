@@ -135,8 +135,16 @@ func TeslaMateAPICarsDrivesDetailsV1(c *gin.Context) {
 			drives.id AS drive_id,
 			start_date,
 			end_date,
-			COALESCE(start_geofence.name, CONCAT_WS(', ', COALESCE(start_address.name, nullif(CONCAT_WS(' ', start_address.road, start_address.house_number), '')), start_address.city)) AS start_address,
-			COALESCE(end_geofence.name, CONCAT_WS(', ', COALESCE(end_address.name, nullif(CONCAT_WS(' ', end_address.road, end_address.house_number), '')), end_address.city)) AS end_address,
+			COALESCE(
+				(SELECT name FROM geofences WHERE id = drives.start_geofence_id),
+				(SELECT CONCAT_WS(', ', COALESCE(a.name, nullif(CONCAT_WS(' ', a.road, a.house_number), '')), a.city) FROM addresses a WHERE a.id = drives.start_address_id),
+				''
+			) AS start_address,
+			COALESCE(
+				(SELECT name FROM geofences WHERE id = drives.end_geofence_id),
+				(SELECT CONCAT_WS(', ', COALESCE(a.name, nullif(CONCAT_WS(' ', a.road, a.house_number), '')), a.city) FROM addresses a WHERE a.id = drives.end_address_id),
+				''
+			) AS end_address,
 			start_km,
 			end_km,
 			distance,
@@ -162,25 +170,20 @@ func TeslaMateAPICarsDrivesDetailsV1(c *gin.Context) {
 			inside_temp_avg,
 			CASE 
 				WHEN (start_rated_range_km - end_rated_range_km) > 0 
-				THEN (start_rated_range_km - end_rated_range_km) * cars.efficiency 
+				THEN (start_rated_range_km - end_rated_range_km) * (SELECT efficiency FROM cars WHERE id = drives.car_id) 
 				ELSE NULL 
 			END as energy_consumed_net,
 			CASE 
 				WHEN (duration_min > 1 AND distance > 1 AND ( start_position.usable_battery_level IS NULL OR end_position.usable_battery_level IS NULL OR ( end_position.battery_level - end_position.usable_battery_level ) = 0 )) AND NULLIF(distance, 0) IS NOT NULL
-				THEN (start_rated_range_km - end_rated_range_km) * cars.efficiency / NULLIF(distance, 0) * 1000
+				THEN (start_rated_range_km - end_rated_range_km) * (SELECT efficiency FROM cars WHERE id = drives.car_id) / NULLIF(distance, 0) * 1000
 				ELSE NULL 
 			END as consumption_net,
 			(SELECT unit_of_length FROM settings LIMIT 1) as unit_of_length,
 			(SELECT unit_of_temperature FROM settings LIMIT 1) as unit_of_temperature,
-			cars.name
+			(SELECT name FROM cars WHERE id = drives.car_id)
 		FROM drives
-		LEFT JOIN cars ON car_id = cars.id
-		LEFT JOIN addresses start_address ON start_address_id = start_address.id
-		LEFT JOIN addresses end_address ON end_address_id = end_address.id
 		LEFT JOIN positions start_position ON start_position_id = start_position.id
 		LEFT JOIN positions end_position ON end_position_id = end_position.id
-		LEFT JOIN geofences start_geofence ON start_geofence_id = start_geofence.id
-		LEFT JOIN geofences end_geofence ON end_geofence_id = end_geofence.id
 		WHERE drives.car_id=$1 AND end_date IS NOT NULL AND drives.id = $2;`
 	row := db.QueryRow(query, CarID, DriveID)
 
