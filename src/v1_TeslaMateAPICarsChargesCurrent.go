@@ -165,9 +165,10 @@ func TeslaMateAPICarsChargesCurrentV1(c *gin.Context) {
 	row := db.QueryRow(query, CarID)
 
 	// Scanning row and putting values into the temp vars to handle NULLs
+	var startDate time.Time
 	err := row.Scan(
 		&charge.ChargeID,
-		&charge.StartDate,
+		&startDate,
 		&address,
 		&chargeEnergyAdded,
 		&cost,
@@ -263,7 +264,7 @@ func TeslaMateAPICarsChargesCurrentV1(c *gin.Context) {
 	}
 
 	// Adjusting to timezone differences from UTC to be user-specific
-	charge.StartDate = getTimeInTimeZone(charge.StartDate)
+	charge.StartDate = formatTimeInTimeZone(startDate)
 
 	// Getting detailed charge data from database
 	detailsQuery := `
@@ -303,6 +304,7 @@ func TeslaMateAPICarsChargesCurrentV1(c *gin.Context) {
 	defer rows.Close()
 
 	// Looping through all results
+	var detailDate time.Time
 	for rows.Next() {
 		// Create temp variables to handle NULL values
 		var (
@@ -318,7 +320,7 @@ func TeslaMateAPICarsChargesCurrentV1(c *gin.Context) {
 		// Scanning row and putting values into temporary variables
 		err = rows.Scan(
 			&chargedetails.DetailID,
-			&chargedetails.Date,
+			&detailDate,
 			&detailBatteryLevel,
 			&detailUsableBatteryLevel,
 			&detailChargeEnergyAdded,
@@ -391,7 +393,7 @@ func TeslaMateAPICarsChargesCurrentV1(c *gin.Context) {
 		}
 
 		// Adjusting to timezone differences from UTC to be user-specific
-		chargedetails.Date = getTimeInTimeZone(chargedetails.Date)
+		chargedetails.Date = formatTimeInTimeZone(detailDate)
 
 		chargedetails.ChargerDetails.ChargerPhases = normalizeChargerPhases(chargedetails.ChargerDetails.ChargerPhases)
 

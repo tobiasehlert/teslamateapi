@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	_ "github.com/lib/pq"
@@ -188,10 +189,11 @@ func TeslaMateAPICarsDrivesDetailsV1(c *gin.Context) {
 	row := db.QueryRow(query, CarID, DriveID)
 
 	// scanning row and putting values into the drive
+	var startDate, endDate time.Time
 	err := row.Scan(
 		&drive.DriveID,
-		&drive.StartDate,
-		&drive.EndDate,
+		&startDate,
+		&endDate,
 		&drive.StartAddress,
 		&drive.EndAddress,
 		&drive.OdometerDetails.OdometerStart,
@@ -263,8 +265,8 @@ func TeslaMateAPICarsDrivesDetailsV1(c *gin.Context) {
 		}
 	}
 	// adjusting to timezone differences from UTC to be userspecific
-	drive.StartDate = getTimeInTimeZone(drive.StartDate)
-	drive.EndDate = getTimeInTimeZone(drive.EndDate)
+	drive.StartDate = formatTimeInTimeZone(startDate)
+	drive.EndDate = formatTimeInTimeZone(endDate)
 
 	// getting detailed drive data from database
 	query = `
@@ -308,6 +310,7 @@ func TeslaMateAPICarsDrivesDetailsV1(c *gin.Context) {
 	defer rows.Close()
 
 	// looping through all results
+	var detailDate time.Time
 	for rows.Next() {
 
 		// creating drivedetails object based on struct
@@ -316,7 +319,7 @@ func TeslaMateAPICarsDrivesDetailsV1(c *gin.Context) {
 		// scanning row and putting values into the drive
 		err = rows.Scan(
 			&drivedetails.DetailID,
-			&drivedetails.Date,
+			&detailDate,
 			&drivedetails.Latitude,
 			&drivedetails.Longitude,
 			&drivedetails.Speed,
@@ -357,7 +360,7 @@ func TeslaMateAPICarsDrivesDetailsV1(c *gin.Context) {
 			drivedetails.ClimateInfo.PassengerTempSetting = celsiusToFahrenheitNilSupport(drivedetails.ClimateInfo.PassengerTempSetting)
 		}
 		// adjusting to timezone differences from UTC to be userspecific
-		drivedetails.Date = getTimeInTimeZone(drivedetails.Date)
+		drivedetails.Date = formatTimeInTimeZone(detailDate)
 
 		// checking for errors after scanning
 		if err != nil {
@@ -367,8 +370,8 @@ func TeslaMateAPICarsDrivesDetailsV1(c *gin.Context) {
 
 		// appending drive to drive
 		DriveDetailsData = append(DriveDetailsData, drivedetails)
-		drive.DriveDetails = DriveDetailsData
 	}
+	drive.DriveDetails = DriveDetailsData
 
 	// checking for errors in the rows result
 	err = rows.Err()

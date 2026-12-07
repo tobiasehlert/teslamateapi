@@ -17,12 +17,20 @@ import (
 
 	"github.com/gin-contrib/gzip"
 	"github.com/gin-gonic/gin"
+	gojson "github.com/goccy/go-json"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 const (
 	headerAPIVersion  = "API-Version"
 	dbTimestampFormat = "2006-01-02T15:04:05Z" // format used in postgres for dates
+	jsonContentType   = "application/json; charset=utf-8"
+)
+
+var (
+	pingResponseBytes     = []byte(`{"message":"pong"}`)
+	healthzResponseBytes  = []byte(`{"status":"OK"}`)
+	notFoundResponseBytes = []byte(`{"code":"PAGE_NOT_FOUND","message":"Page not found"}`)
 )
 
 var (
@@ -105,7 +113,7 @@ func main() {
 
 	// set 404 not found page
 	r.NoRoute(func(c *gin.Context) {
-		c.JSON(http.StatusNotFound, gin.H{"code": "PAGE_NOT_FOUND", "message": "Page not found"})
+		c.Data(http.StatusNotFound, jsonContentType, notFoundResponseBytes)
 	})
 
 	// disable proxy feature of gin
@@ -113,7 +121,7 @@ func main() {
 
 	// root endpoint telling API is running
 	r.GET("/", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"message": "TeslaMateApi container running..", "path": r.BasePath()})
+		writeJSON(c, http.StatusOK, gin.H{"message": "TeslaMateApi container running..", "path": r.BasePath()})
 	})
 
 	// TeslaMateApi /api endpoints
@@ -121,7 +129,7 @@ func main() {
 	{
 		// TeslaMateApi /api root
 		api.GET("/", func(c *gin.Context) {
-			c.JSON(http.StatusOK, gin.H{"message": "TeslaMateApi container running..", "path": api.BasePath()})
+			writeJSON(c, http.StatusOK, gin.H{"message": "TeslaMateApi container running..", "path": api.BasePath()})
 		})
 
 		// TeslaMateApi /api/v1 endpoints
@@ -129,7 +137,7 @@ func main() {
 		{
 			// TeslaMateApi /api/v1 root
 			v1.GET("/", func(c *gin.Context) {
-				c.JSON(http.StatusOK, gin.H{"message": "TeslaMateApi v1 running..", "path": v1.BasePath()})
+				writeJSON(c, http.StatusOK, gin.H{"message": "TeslaMateApi v1 running..", "path": v1.BasePath()})
 			})
 
 			// v1 /api/v1/cars endpoints
@@ -171,7 +179,7 @@ func main() {
 		}
 
 		// /api/ping endpoint
-		api.GET("/ping", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"message": "pong"}) })
+		api.GET("/ping", func(c *gin.Context) { c.Data(http.StatusOK, jsonContentType, pingResponseBytes) })
 
 		// health endpoints for kubernetes
 		api.GET("/healthz", healthz)
@@ -296,15 +304,24 @@ func initDBconnection() {
 	}
 }
 
+func writeJSON(c *gin.Context, code int, obj any) {
+	b, err := gojson.Marshal(obj)
+	if err != nil {
+		c.JSON(code, obj)
+		return
+	}
+	c.Data(code, jsonContentType, b)
+}
+
 func TeslaMateAPIHandleErrorResponse(c *gin.Context, s1 string, s2 string, s3 string) {
 	log.Println("[error] " + s1 + " - (" + c.Request.RequestURI + "). " + s2 + "; " + s3)
-	c.JSON(http.StatusOK, gin.H{"error": s2})
+	writeJSON(c, http.StatusOK, gin.H{"error": s2})
 }
 
 func TeslaMateAPIHandleOtherResponse(c *gin.Context, httpCode int, s string, j interface{}) {
 	// return successful response
 	log.Println("[info] " + s + " - (" + c.Request.RequestURI + ") executed successfully.")
-	c.JSON(httpCode, j)
+	writeJSON(c, httpCode, j)
 }
 
 func TeslaMateAPIHandleSuccessResponse(c *gin.Context, s string, j interface{}) {
@@ -317,7 +334,16 @@ func TeslaMateAPIHandleSuccessResponse(c *gin.Context, s string, j interface{}) 
 
 	// return successful response
 	log.Println("[info] " + s + " - (" + c.Request.RequestURI + ") executed successfully.")
-	c.JSON(http.StatusOK, j)
+	writeJSON(c, http.StatusOK, j)
+}
+
+func formatTimeInTimeZone(t time.Time) string {
+	var buf [32]byte
+	returnDate := string(t.In(appUsersTimezone).AppendFormat(buf[:0], time.RFC3339))
+	if gin.IsDebugging() {
+		log.Println("[debug] getTimeInTimeZone - UTC", t.Format(time.RFC3339), "time converted to", appUsersTimezone, "is", returnDate)
+	}
+	return returnDate
 }
 
 func getTimeInTimeZone(datestring string) string {
@@ -465,13 +491,13 @@ func checkArrayContainsString(s []string, e string) bool {
 
 // healthz is a liveness probe.
 func healthz(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"status": http.StatusText(http.StatusOK)})
+	c.Data(http.StatusOK, jsonContentType, healthzResponseBytes)
 }
 
 // readyz is a readiness probe.
 func readyz(c *gin.Context) {
 	if isReady == nil || !isReady.Load().(bool) {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": http.StatusText(http.StatusServiceUnavailable)})
+		writeJSON(c, http.StatusServiceUnavailable, gin.H{"error": http.StatusText(http.StatusServiceUnavailable)})
 		return
 	}
 	TeslaMateAPIHandleSuccessResponse(c, "webserver", gin.H{"status": http.StatusText(http.StatusOK)})

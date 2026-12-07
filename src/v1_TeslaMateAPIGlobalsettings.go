@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	_ "github.com/lib/pq"
@@ -71,10 +72,11 @@ func TeslaMateAPIGlobalsettingsV1(c *gin.Context) {
 	row := db.QueryRow(query)
 
 	// scanning row and putting values into the globalSetting
+	var insertedAt, updatedAt time.Time
 	err := row.Scan(
 		&globalSetting.SettingID,
-		&globalSetting.AccountInfo.InsertedAt,
-		&globalSetting.AccountInfo.UpdatedAt,
+		&insertedAt,
+		&updatedAt,
 		&globalSetting.TeslaMateUnits.UnitsLength,
 		&globalSetting.TeslaMateUnits.UnitsTemperature,
 		&globalSetting.TeslaMateGUI.PreferredRange,
@@ -96,8 +98,8 @@ func TeslaMateAPIGlobalsettingsV1(c *gin.Context) {
 	}
 
 	// adjusting to timezone differences from UTC to be userspecific
-	globalSetting.AccountInfo.InsertedAt = getTimeInTimeZone(globalSetting.AccountInfo.InsertedAt)
-	globalSetting.AccountInfo.UpdatedAt = getTimeInTimeZone(globalSetting.AccountInfo.UpdatedAt)
+	globalSetting.AccountInfo.InsertedAt = formatTimeInTimeZone(insertedAt)
+	globalSetting.AccountInfo.UpdatedAt = formatTimeInTimeZone(updatedAt)
 
 	//
 	// build the data-blob

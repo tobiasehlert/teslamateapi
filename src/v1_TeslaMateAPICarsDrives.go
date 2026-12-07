@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	_ "github.com/lib/pq"
@@ -283,6 +284,7 @@ func TeslaMateAPICarsDrivesV1(c *gin.Context) {
 	defer rows.Close()
 
 	// looping through all results
+	var startDate, endDate time.Time
 	for rows.Next() {
 
 		// creating drive object based on struct
@@ -291,8 +293,8 @@ func TeslaMateAPICarsDrivesV1(c *gin.Context) {
 		// scanning row and putting values into the drive
 		err = rows.Scan(
 			&drive.DriveID,
-			&drive.StartDate,
-			&drive.EndDate,
+			&startDate,
+			&endDate,
 			&drive.StartAddress,
 			&drive.EndAddress,
 			&drive.OdometerDetails.OdometerStart,
@@ -353,8 +355,8 @@ func TeslaMateAPICarsDrivesV1(c *gin.Context) {
 		}
 
 		// adjusting to timezone differences from UTC to be userspecific
-		drive.StartDate = getTimeInTimeZone(drive.StartDate)
-		drive.EndDate = getTimeInTimeZone(drive.EndDate)
+		drive.StartDate = formatTimeInTimeZone(startDate)
+		drive.EndDate = formatTimeInTimeZone(endDate)
 
 		// checking for errors after scanning
 		if err != nil {

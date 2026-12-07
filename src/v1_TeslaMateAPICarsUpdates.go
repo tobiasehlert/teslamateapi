@@ -1,6 +1,8 @@
 package main
 
 import (
+	"time"
+
 	"github.com/gin-gonic/gin"
 	_ "github.com/lib/pq"
 )
@@ -80,6 +82,7 @@ func TeslaMateAPICarsUpdatesV1(c *gin.Context) {
 	defer rows.Close()
 
 	// looping through all results
+	var startDate, endDate time.Time
 	for rows.Next() {
 
 		// creating update object based on struct
@@ -89,8 +92,8 @@ func TeslaMateAPICarsUpdatesV1(c *gin.Context) {
 		err = rows.Scan(
 			&update.UpdateID,
 			&CarData.CarName,
-			&update.StartDate,
-			&update.EndDate,
+			&startDate,
+			&endDate,
 			&update.Version,
 		)
 
@@ -101,10 +104,13 @@ func TeslaMateAPICarsUpdatesV1(c *gin.Context) {
 		}
 
 		// adjusting to timezone differences from UTC to be userspecific
-		update.StartDate = getTimeInTimeZone(update.StartDate)
-		update.EndDate = getTimeInTimeZone(update.EndDate)
+		update.StartDate = formatTimeInTimeZone(startDate)
+		update.EndDate = formatTimeInTimeZone(endDate)
 
 		// appending update to UpdatesData
+		if UpdatesData == nil {
+			UpdatesData = make([]Updates, 0, min(ResultShow, 100))
+		}
 		UpdatesData = append(UpdatesData, update)
 		CarData.CarID = CarID
 	}
