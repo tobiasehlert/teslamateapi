@@ -104,7 +104,7 @@ func main() {
 	r := gin.Default()
 
 	// gin middleware to enable GZIP support
-	r.Use(gzip.Gzip(gzip.DefaultCompression))
+	r.Use(gzip.Gzip(gzip.BestSpeed))
 
 	r.Use(func(c *gin.Context) {
 		c.Header(headerAPIVersion, apiVersion)
