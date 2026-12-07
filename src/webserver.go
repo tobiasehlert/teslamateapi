@@ -17,7 +17,7 @@ import (
 
 	"github.com/gin-contrib/gzip"
 	"github.com/gin-gonic/gin"
-	_ "github.com/lib/pq"
+	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 const (
@@ -224,6 +224,20 @@ func main() {
 	}
 }
 
+func quoteDSNValue(v string) string {
+	var b strings.Builder
+	b.Grow(len(v) + 2)
+	b.WriteByte('\'')
+	for i := 0; i < len(v); i++ {
+		if v[i] == '\\' || v[i] == '\'' {
+			b.WriteByte('\\')
+		}
+		b.WriteByte(v[i])
+	}
+	b.WriteByte('\'')
+	return b.String()
+}
+
 // initDBconnection func
 func initDBconnection() {
 	var err error
@@ -247,15 +261,24 @@ func initDBconnection() {
 	}
 
 	// construct connection string
-	psqlInfo := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s connect_timeout=%d", dbhost, dbport, dbuser, dbpass, dbname, dbsslmode, dbtimeout)
+	psqlInfo := fmt.Sprintf(
+		"host=%s port=%d user=%s password=%s dbname=%s sslmode=%s connect_timeout=%d",
+		quoteDSNValue(dbhost),
+		dbport,
+		quoteDSNValue(dbuser),
+		quoteDSNValue(dbpass),
+		quoteDSNValue(dbname),
+		quoteDSNValue(dbsslmode),
+		dbtimeout,
+	)
 
 	// add SSL certificate configuration if provided
 	if dbsslrootcert != "" {
-		psqlInfo += " sslrootcert=" + dbsslrootcert
+		psqlInfo += " sslrootcert=" + quoteDSNValue(dbsslrootcert)
 	}
 
 	// open database connection
-	db, err = sql.Open("postgres", psqlInfo)
+	db, err = sql.Open("pgx", psqlInfo)
 	if err != nil {
 		log.Fatalf("[error] initDBconnection - database connection error: %v", err)
 	}
@@ -264,6 +287,8 @@ func initDBconnection() {
 	if err = db.Ping(); err != nil {
 		log.Fatalf("[error] initDBconnection - database ping error: %v", err)
 	}
+
+	db.SetMaxIdleConns(32)
 
 	// showing database successfully connected
 	if gin.IsDebugging() {
