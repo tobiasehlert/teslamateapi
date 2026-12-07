@@ -1,6 +1,9 @@
 package main
 
 import (
+	"database/sql"
+	"time"
+
 	"github.com/gin-gonic/gin"
 	_ "github.com/lib/pq"
 )
@@ -76,7 +79,7 @@ func TeslaMateAPICarsV1(c *gin.Context) {
 	var CarsData []Cars
 
 	// getting data from database
-	query := `
+	const baseQuery = `
 		SELECT
 			cars.id,
 			eid,
@@ -100,9 +103,19 @@ func TeslaMateAPICarsV1(c *gin.Context) {
 			(SELECT COUNT(*) FROM drives WHERE car_id=cars.id) as total_drives,
 			(SELECT COUNT(*) FROM updates WHERE car_id=cars.id) as total_charges
 		FROM cars
-		LEFT JOIN car_settings ON cars.id = car_settings.id
-		ORDER BY id;`
-	rows, err := db.Query(query)
+		LEFT JOIN car_settings ON cars.id = car_settings.id`
+
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if len(ParamCarID) == 0 {
+		rows, err = db.Query(baseQuery + " ORDER BY id;")
+	} else if CarID != 0 {
+		rows, err = db.Query(baseQuery+" WHERE cars.id = $1;", CarID)
+	} else {
+		rows, err = db.Query(baseQuery + " WHERE false;")
+	}
 
 	// checking for errors in query
 	if err != nil {
@@ -114,6 +127,7 @@ func TeslaMateAPICarsV1(c *gin.Context) {
 	defer rows.Close()
 
 	// looping through all results
+	var insertedAt, updatedAt time.Time
 	for rows.Next() {
 
 		// creating car object based on struct
@@ -126,8 +140,8 @@ func TeslaMateAPICarsV1(c *gin.Context) {
 			&car.CarDetails.VID,
 			&car.CarDetails.Model,
 			&car.CarDetails.Efficiency,
-			&car.TeslaMateDetails.InsertedAt,
-			&car.TeslaMateDetails.UpdatedAt,
+			&insertedAt,
+			&updatedAt,
 			&car.CarDetails.Vin,
 			&car.Name,
 			&car.CarDetails.TrimBadging,
@@ -154,8 +168,8 @@ func TeslaMateAPICarsV1(c *gin.Context) {
 		if CarID == 0 && len(ParamCarID) == 0 || CarID != 0 && CarID == car.CarID {
 
 			// adjusting to timezone differences from UTC to be userspecific
-			car.TeslaMateDetails.InsertedAt = getTimeInTimeZone(car.TeslaMateDetails.InsertedAt)
-			car.TeslaMateDetails.UpdatedAt = getTimeInTimeZone(car.TeslaMateDetails.UpdatedAt)
+			car.TeslaMateDetails.InsertedAt = formatTimeInTimeZone(insertedAt)
+			car.TeslaMateDetails.UpdatedAt = formatTimeInTimeZone(updatedAt)
 
 			CarsData = append(CarsData, car)
 		}

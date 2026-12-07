@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	_ "github.com/lib/pq"
@@ -131,17 +132,17 @@ func TeslaMateAPICarsDrivesV1(c *gin.Context) {
 	}
 	ResultPage = (ResultPage * ResultShow)
 
-	startAddressExpr := "COALESCE(start_geofence.name, CONCAT_WS(', ', COALESCE(start_address.name, nullif(CONCAT_WS(' ', start_address.road, start_address.house_number), '')), start_address.city))"
-	endAddressExpr := "COALESCE(end_geofence.name, CONCAT_WS(', ', COALESCE(end_address.name, nullif(CONCAT_WS(' ', end_address.road, end_address.house_number), '')), end_address.city))"
+	const startAddressExpr = "COALESCE(start_geofence.name, CONCAT_WS(', ', COALESCE(start_address.name, nullif(CONCAT_WS(' ', start_address.road, start_address.house_number), '')), start_address.city))"
+	const endAddressExpr = "COALESCE(end_geofence.name, CONCAT_WS(', ', COALESCE(end_address.name, nullif(CONCAT_WS(' ', end_address.road, end_address.house_number), '')), end_address.city))"
 
 	// getting data from database
-	query := fmt.Sprintf(`
+	const selectColumns = `
 		SELECT
 			drives.id AS drive_id,
 			start_date,
 			end_date,
-			%s AS start_address,
-			%s AS end_address,
+			` + startAddressExpr + ` AS start_address,
+			` + endAddressExpr + ` AS end_address,
 			start_km,
 			end_km,
 			distance,
@@ -177,16 +178,25 @@ func TeslaMateAPICarsDrivesV1(c *gin.Context) {
 			END as consumption_net,
 			(SELECT unit_of_length FROM settings LIMIT 1) as unit_of_length,
 			(SELECT unit_of_temperature FROM settings LIMIT 1) as unit_of_temperature,
-			cars.name
-		FROM drives
+			cars.name`
+
+	const joins = `
 		LEFT JOIN cars ON car_id = cars.id
 		LEFT JOIN addresses start_address ON start_address_id = start_address.id
 		LEFT JOIN addresses end_address ON end_address_id = end_address.id
 		LEFT JOIN positions start_position ON start_position_id = start_position.id
 		LEFT JOIN positions end_position ON end_position_id = end_position.id
 		LEFT JOIN geofences start_geofence ON start_geofence_id = start_geofence.id
-		LEFT JOIN geofences end_geofence ON end_geofence_id = end_geofence.id
-		WHERE drives.car_id=$1 AND end_date IS NOT NULL`, startAddressExpr, endAddressExpr)
+		LEFT JOIN geofences end_geofence ON end_geofence_id = end_geofence.id`
+	const fastJoins = `
+		LEFT JOIN cars ON car_id = cars.id
+		LEFT JOIN addresses start_address ON start_address_id = start_address.id
+		LEFT JOIN addresses end_address ON end_address_id = end_address.id
+		LEFT JOIN LATERAL (SELECT usable_battery_level, battery_level FROM positions WHERE id = drives.start_position_id LIMIT 1) start_position ON true
+		LEFT JOIN LATERAL (SELECT usable_battery_level, battery_level FROM positions WHERE id = drives.end_position_id LIMIT 1) end_position ON true
+		LEFT JOIN geofences start_geofence ON start_geofence_id = start_geofence.id
+		LEFT JOIN geofences end_geofence ON end_geofence_id = end_geofence.id`
+	filters := " WHERE drives.car_id=$1 AND end_date IS NOT NULL"
 
 	// Parameters to be passed to the query
 	var queryParams []any
@@ -195,12 +205,12 @@ func TeslaMateAPICarsDrivesV1(c *gin.Context) {
 
 	// Add date filtering if provided
 	if parsedStartDate != "" {
-		query += fmt.Sprintf(" AND drives.start_date >= $%d", paramIndex)
+		filters += fmt.Sprintf(" AND drives.start_date >= $%d", paramIndex)
 		queryParams = append(queryParams, parsedStartDate)
 		paramIndex++
 	}
 	if parsedEndDate != "" {
-		query += fmt.Sprintf(" AND drives.end_date <= $%d", paramIndex)
+		filters += fmt.Sprintf(" AND drives.end_date <= $%d", paramIndex)
 		queryParams = append(queryParams, parsedEndDate)
 		paramIndex++
 	}
@@ -228,12 +238,12 @@ func TeslaMateAPICarsDrivesV1(c *gin.Context) {
 		}
 
 		if minDistance > 0 {
-			query += fmt.Sprintf(" AND distance >= $%d", paramIndex)
+			filters += fmt.Sprintf(" AND distance >= $%d", paramIndex)
 			queryParams = append(queryParams, minDistance)
 			paramIndex++
 		}
 		if maxDistance > 0 {
-			query += fmt.Sprintf(" AND distance <= $%d", paramIndex)
+			filters += fmt.Sprintf(" AND distance <= $%d", paramIndex)
 			queryParams = append(queryParams, maxDistance)
 			paramIndex++
 		}
@@ -241,7 +251,7 @@ func TeslaMateAPICarsDrivesV1(c *gin.Context) {
 
 	// Add location filtering if provided
 	if locationParam != "" {
-		query += fmt.Sprintf(
+		filters += fmt.Sprintf(
 			" AND (%s ILIKE $%d OR %s ILIKE $%d)",
 			startAddressExpr,
 			paramIndex,
@@ -252,9 +262,13 @@ func TeslaMateAPICarsDrivesV1(c *gin.Context) {
 		paramIndex++
 	}
 
-	query += fmt.Sprintf(`
-        ORDER BY start_date DESC
-        LIMIT $%d OFFSET $%d;`, paramIndex, paramIndex+1)
+	pagination := fmt.Sprintf(" ORDER BY start_date DESC LIMIT $%d OFFSET $%d", paramIndex, paramIndex+1)
+	var query string
+	if locationParam == "" {
+		query = selectColumns + " FROM (SELECT * FROM drives" + filters + pagination + ") AS drives" + fastJoins + " ORDER BY drives.start_date DESC"
+	} else {
+		query = selectColumns + " FROM drives" + joins + filters + pagination
+	}
 
 	queryParams = append(queryParams, ResultShow, ResultPage)
 
@@ -270,6 +284,7 @@ func TeslaMateAPICarsDrivesV1(c *gin.Context) {
 	defer rows.Close()
 
 	// looping through all results
+	var startDate, endDate time.Time
 	for rows.Next() {
 
 		// creating drive object based on struct
@@ -278,8 +293,8 @@ func TeslaMateAPICarsDrivesV1(c *gin.Context) {
 		// scanning row and putting values into the drive
 		err = rows.Scan(
 			&drive.DriveID,
-			&drive.StartDate,
-			&drive.EndDate,
+			&startDate,
+			&endDate,
 			&drive.StartAddress,
 			&drive.EndAddress,
 			&drive.OdometerDetails.OdometerStart,
@@ -340,8 +355,8 @@ func TeslaMateAPICarsDrivesV1(c *gin.Context) {
 		}
 
 		// adjusting to timezone differences from UTC to be userspecific
-		drive.StartDate = getTimeInTimeZone(drive.StartDate)
-		drive.EndDate = getTimeInTimeZone(drive.EndDate)
+		drive.StartDate = formatTimeInTimeZone(startDate)
+		drive.EndDate = formatTimeInTimeZone(endDate)
 
 		// checking for errors after scanning
 		if err != nil {
@@ -350,6 +365,9 @@ func TeslaMateAPICarsDrivesV1(c *gin.Context) {
 		}
 
 		// appending drive to DrivesData
+		if DrivesData == nil {
+			DrivesData = make([]Drives, 0, min(ResultShow, 100))
+		}
 		DrivesData = append(DrivesData, drive)
 	}
 

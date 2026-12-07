@@ -56,7 +56,7 @@ func TeslaMateAPICarsBatteryHealthV1(c *gin.Context) {
 	)
 
 	query := `
-	WITH Aux as (
+	WITH Aux AS MATERIALIZED (
 		SELECT 
 			car_id,
 			COALESCE(derived_efficiency, car_efficiency) AS efficiency
@@ -80,51 +80,67 @@ func TeslaMateAPICarsBatteryHealthV1(c *gin.Context) {
 			LIMIT 1
 		) AS Efficiency
 	),
+	CarCP AS MATERIALIZED (
+		SELECT
+			cp.id,
+			cp.end_date,
+			aux.efficiency,
+			(cp.end_date IS NOT NULL AND cp.charge_energy_added >= aux.efficiency) AS eligible
+		FROM charging_processes cp
+			LEFT JOIN aux ON cp.car_id = aux.car_id
+		WHERE cp.car_id = $1
+	),
+	CarCharges AS MATERIALIZED (
+		SELECT
+			cp.id AS cp_id,
+			cp.end_date,
+			cp.efficiency,
+			cp.eligible,
+			c.date,
+			c.usable_battery_level,
+			c.rated_battery_range_km,
+			c.ideal_battery_range_km
+		FROM CarCP cp
+			INNER JOIN charges c ON c.charging_process_id = cp.id
+	),
 	CurrentCapacity AS (
 		SELECT
 			AVG(Capacity) AS Capacity
 		FROM (
-			SELECT 
-				c.rated_battery_range_km * aux.efficiency / c.usable_battery_level AS Capacity
-			FROM charging_processes cp
-				INNER JOIN charges c ON c.charging_process_id = cp.id 
-				INNER JOIN aux ON cp.car_id = aux.car_id
+			SELECT
+				rated_battery_range_km * efficiency / usable_battery_level AS Capacity
+			FROM CarCharges
 			WHERE
-				cp.car_id = $1
-				AND cp.end_date IS NOT NULL
-				AND cp.charge_energy_added >= aux.efficiency
-				AND c.usable_battery_level > 0
-			ORDER BY cp.end_date DESC, c.date desc
+				eligible
+				AND usable_battery_level > 0
+			ORDER BY end_date DESC, date DESC
 			LIMIT 100
 		) AS lastCharges
 	),
 	MaxCapacity AS (
-		SELECT 
-			MAX(c.rated_battery_range_km * aux.efficiency / c.usable_battery_level) AS Capacity
-		FROM charging_processes cp
+		SELECT
+			MAX(cc.rated_battery_range_km * cc.efficiency / cc.usable_battery_level) AS Capacity
+		FROM CarCharges cc
 			INNER JOIN (
 				SELECT
-					charging_process_id,
-					MAX(date) as date FROM charges WHERE usable_battery_level > 0 GROUP BY charging_process_id
-			) AS gcharges ON
-				cp.id = gcharges.charging_process_id
-			INNER JOIN charges c ON
-				c.charging_process_id = cp.id
-				AND c.date = gcharges.date
-			INNER JOIN aux ON cp.car_id = aux.car_id
-		WHERE
-			cp.car_id = $1
-			AND cp.end_date IS NOT NULL
-			AND cp.charge_energy_added >= aux.efficiency
+					cp_id,
+					MAX(date) AS max_date
+				FROM CarCharges
+				WHERE eligible AND usable_battery_level > 0
+				GROUP BY cp_id
+			) g ON cc.cp_id = g.cp_id AND cc.date = g.max_date
+		WHERE cc.eligible
 	),
-	CurrentRangeRated AS (
+	CurrentRanges AS (
 		SELECT
-			(range * 100.0 / usable_battery_level) AS range
+			(range * 100.0 / usable_battery_level) AS rated_range,
+			(ideal_range * 100.0 / usable_battery_level) AS ideal_range
 		FROM (
 			(
 				SELECT
 					date,
 					rated_battery_range_km AS range,
+					ideal_battery_range_km AS ideal_range,
 					usable_battery_level AS usable_battery_level
 				FROM positions
 				WHERE
@@ -138,6 +154,7 @@ func TeslaMateAPICarsBatteryHealthV1(c *gin.Context) {
 			(
 				SELECT date,
 					rated_battery_range_km AS range,
+					ideal_battery_range_km AS ideal_range,
 					usable_battery_level as usable_battery_level
 				FROM charges c
 					INNER JOIN charging_processes p ON p.id = c.charging_process_id
@@ -151,89 +168,30 @@ func TeslaMateAPICarsBatteryHealthV1(c *gin.Context) {
 		ORDER BY date DESC
 		LIMIT 1
 	),
-	CurrentRangeIdeal AS (
+	MaxRanges AS (
 		SELECT
-			(range * 100.0 / usable_battery_level) AS range
-		FROM (
-			(
-				SELECT
-					date,
-					ideal_battery_range_km AS range,
-					usable_battery_level AS usable_battery_level
-				FROM positions
-				WHERE
-					car_id = $1
-					AND ideal_battery_range_km IS NOT NULL
-					AND usable_battery_level > 0 
-				ORDER BY date DESC
-				LIMIT 1
-			)
-			UNION ALL
-			(
-				SELECT date,
-					ideal_battery_range_km AS range,
-					usable_battery_level as usable_battery_level
-				FROM charges c
-					INNER JOIN charging_processes p ON p.id = c.charging_process_id
-				WHERE
-					p.car_id = $1
-					AND usable_battery_level > 0
-				ORDER BY date DESC
-				LIMIT 1
-			)
-		) AS data
-		ORDER BY date DESC
-		LIMIT 1
-	),
-	MaxRangeRated AS (
-		SELECT
-			CASE
-				WHEN sum(usable_battery_level) = 0 THEN sum(rated_battery_range_km) * 100
-				ELSE sum(rated_battery_range_km) / sum(usable_battery_level) * 100
-			END AS range
+			CASE WHEN bool_or(rated_range IS NULL) THEN NULL ELSE max(rated_range) END AS rated_range,
+			CASE WHEN bool_or(ideal_range IS NULL) THEN NULL ELSE max(ideal_range) END AS ideal_range
 		FROM (
 			SELECT
-				battery_level,
-				usable_battery_level,
-				date,
-				rated_battery_range_km
-			FROM charges c 
-				INNER JOIN charging_processes p ON p.id = c.charging_process_id 
-			WHERE
-				p.car_id = $1
-				AND usable_battery_level IS NOT NULL
+				CASE
+					WHEN sum(usable_battery_level) = 0 THEN sum(rated_battery_range_km) * 100
+					ELSE sum(rated_battery_range_km) / sum(usable_battery_level) * 100
+				END AS rated_range,
+				CASE
+					WHEN sum(usable_battery_level) = 0 THEN sum(ideal_battery_range_km) * 100
+					ELSE sum(ideal_battery_range_km) / sum(usable_battery_level) * 100
+				END AS ideal_range
+			FROM CarCharges
+			WHERE usable_battery_level IS NOT NULL
+			GROUP BY date::date
 		) AS data
-		GROUP BY date_trunc('day', date)
-		ORDER BY range DESC
-		LIMIT 1
-	),
-	MaxRangeIdeal AS (
-		SELECT
-			CASE
-				WHEN sum(usable_battery_level) = 0 THEN sum(ideal_battery_range_km) * 100
-				ELSE sum(ideal_battery_range_km) / sum(usable_battery_level) * 100
-			END AS range
-		FROM (
-			SELECT
-				battery_level,
-				usable_battery_level,
-				date,
-				ideal_battery_range_km
-			FROM charges c 
-				INNER JOIN charging_processes p ON p.id = c.charging_process_id 
-			WHERE
-				p.car_id = $1
-				AND usable_battery_level IS NOT NULL
-		) AS data
-		GROUP BY date_trunc('day', date)
-		ORDER BY range DESC
-		LIMIT 1
 	)
 	SELECT
-		COALESCE(MaxRangeRated.range, 0) as max_range_rated,
-		COALESCE(MaxRangeIdeal.range, 0) as max_range_ideal,
-		COALESCE(CurrentRangeRated.range, 0) as current_range_rated,
-		COALESCE(CurrentRangeIdeal.range, 0) as current_range_ideal,
+		COALESCE(MaxRanges.rated_range, 0) as max_range_rated,
+		COALESCE(MaxRanges.ideal_range, 0) as max_range_ideal,
+		COALESCE(CurrentRanges.rated_range, 0) as current_range_rated,
+		COALESCE(CurrentRanges.ideal_range, 0) as current_range_ideal,
 		COALESCE(MaxCapacity.Capacity, 0) as max_capacity,
 		COALESCE(CurrentCapacity.Capacity, 0) as current_capacity,
 		COALESCE(aux.efficiency, 0) as efficiency,
@@ -242,10 +200,8 @@ func TeslaMateAPICarsBatteryHealthV1(c *gin.Context) {
 		(SELECT unit_of_temperature FROM settings LIMIT 1) as unit_of_temperature,
 		cars.name
 	FROM cars
-		LEFT JOIN MaxRangeRated ON true
-		LEFT JOIN MaxRangeIdeal ON true
-		LEFT JOIN CurrentRangeRated ON true
-		LEFT JOIN CurrentRangeIdeal ON true
+		LEFT JOIN MaxRanges ON true
+		LEFT JOIN CurrentRanges ON true
 		LEFT JOIN Aux ON cars.id = aux.car_id
 		LEFT JOIN MaxCapacity ON true
 		LEFT JOIN CurrentCapacity ON true
