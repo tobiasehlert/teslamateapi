@@ -127,6 +127,7 @@ func TeslaMateAPICarsChargesCurrentV1(c *gin.Context) {
 		odometer                               sql.NullFloat64
 		durationMin                            sql.NullFloat64
 		durationStr, address                   sql.NullString
+		latestDetailDate                       sql.NullTime
 	)
 
 	// Construct the query with the preferred range setting
@@ -134,36 +135,40 @@ func TeslaMateAPICarsChargesCurrentV1(c *gin.Context) {
 		SELECT
 			charging_processes.id AS charge_id,
 			start_date,
-			COALESCE(geofence.name, CONCAT_WS(', ', COALESCE(address.name, nullif(CONCAT_WS(' ', address.road, address.house_number), '')), address.city)) AS address,
-			(SELECT charge_energy_added FROM charges WHERE charging_process_id = charging_processes.id ORDER BY id DESC LIMIT 1) AS charge_energy_added,
+			COALESCE((SELECT name FROM geofences WHERE id = charging_processes.geofence_id), CONCAT_WS(', ', COALESCE(address.name, nullif(CONCAT_WS(' ', address.road, address.house_number), '')), address.city)) AS address,
+			last_charge.charge_energy_added AS charge_energy_added,
 			COALESCE(cost, 0) AS cost,
 	        (SELECT rated_battery_range_km FROM charges WHERE charging_process_id = charging_processes.id ORDER BY id ASC LIMIT 1) AS start_rated_range,
-			(SELECT rated_battery_range_km FROM charges WHERE charging_process_id = charging_processes.id ORDER BY id DESC LIMIT 1) AS current_rated_range,
+			last_charge.rated_battery_range_km AS current_rated_range,
 			(SELECT battery_level FROM charges WHERE charging_process_id = charging_processes.id ORDER BY date ASC LIMIT 1) AS start_battery_level,
-			(SELECT battery_level FROM charges WHERE charging_process_id = charging_processes.id ORDER BY id DESC LIMIT 1) AS current_battery_level,
+			last_charge.battery_level AS current_battery_level,
 			EXTRACT(EPOCH FROM (COALESCE(end_date, NOW()) - start_date))/60 AS duration_min,
 			TO_CHAR((EXTRACT(EPOCH FROM (COALESCE(end_date, NOW()) - start_date))/60 * INTERVAL '1 minute'), 'HH24:MI') as duration_str,
-			(SELECT outside_temp FROM charges WHERE charging_process_id = charging_processes.id ORDER BY id DESC LIMIT 1) AS outside_temp_avg,
+			last_charge.outside_temp AS outside_temp_avg,
 			position.odometer as odometer,
 			(SELECT unit_of_length FROM settings LIMIT 1) as unit_of_length,
 			(SELECT unit_of_temperature FROM settings LIMIT 1) as unit_of_temperature,
-			cars.name,
-			end_date IS NULL AS is_charging
-		FROM charging_processes
-		LEFT JOIN cars ON car_id = cars.id
+			(SELECT name FROM cars WHERE id = $1),
+			end_date IS NULL AS is_charging,
+			last_charge.date AS latest_detail_date
+		FROM (SELECT * FROM charging_processes WHERE car_id=$1 ORDER BY end_date IS NULL DESC, start_date DESC LIMIT 1) charging_processes
 		LEFT JOIN addresses address ON address_id = address.id
 		LEFT JOIN positions position ON position_id = position.id
-		LEFT JOIN geofences geofence ON geofence_id = geofence.id
-		WHERE charging_processes.car_id=$1
-		ORDER BY end_date IS NULL DESC, start_date DESC
-		LIMIT 1;`
+		LEFT JOIN LATERAL (
+			SELECT date, charge_energy_added, rated_battery_range_km, battery_level, outside_temp
+			FROM charges
+			WHERE charging_process_id = charging_processes.id
+			ORDER BY id DESC
+			LIMIT 1
+		) last_charge ON true;`
 
 	row := db.QueryRow(query, CarID)
 
 	// Scanning row and putting values into the temp vars to handle NULLs
+	var startDate time.Time
 	err := row.Scan(
 		&charge.ChargeID,
-		&charge.StartDate,
+		&startDate,
 		&address,
 		&chargeEnergyAdded,
 		&cost,
@@ -179,6 +184,7 @@ func TeslaMateAPICarsChargesCurrentV1(c *gin.Context) {
 		&UnitsTemperature,
 		&CarName,
 		&isCharging,
+		&latestDetailDate,
 	)
 
 	switch err {
@@ -190,6 +196,11 @@ func TeslaMateAPICarsChargesCurrentV1(c *gin.Context) {
 		break
 	default:
 		TeslaMateAPIHandleErrorResponse(c, "TeslaMateAPICarsChargesCurrentV1", CarsChargesCurrentError1, err.Error())
+		return
+	}
+
+	if latestDetailDate.Valid && time.Since(latestDetailDate.Time.Truncate(time.Second)).Minutes() > maxChargeInactivityThresholdMinutes {
+		TeslaMateAPIHandleErrorResponse(c, "TeslaMateAPICarsChargesCurrentV1", CarsChargesCurrentError3, "No active charging in progress. There are incomplete charges but last update was more than 15 minutes ago.")
 		return
 	}
 
@@ -253,7 +264,7 @@ func TeslaMateAPICarsChargesCurrentV1(c *gin.Context) {
 	}
 
 	// Adjusting to timezone differences from UTC to be user-specific
-	charge.StartDate = getTimeInTimeZone(charge.StartDate)
+	charge.StartDate = formatTimeInTimeZone(startDate)
 
 	// Getting detailed charge data from database
 	detailsQuery := `
@@ -293,6 +304,7 @@ func TeslaMateAPICarsChargesCurrentV1(c *gin.Context) {
 	defer rows.Close()
 
 	// Looping through all results
+	var detailDate time.Time
 	for rows.Next() {
 		// Create temp variables to handle NULL values
 		var (
@@ -308,7 +320,7 @@ func TeslaMateAPICarsChargesCurrentV1(c *gin.Context) {
 		// Scanning row and putting values into temporary variables
 		err = rows.Scan(
 			&chargedetails.DetailID,
-			&chargedetails.Date,
+			&detailDate,
 			&detailBatteryLevel,
 			&detailUsableBatteryLevel,
 			&detailChargeEnergyAdded,
@@ -381,7 +393,7 @@ func TeslaMateAPICarsChargesCurrentV1(c *gin.Context) {
 		}
 
 		// Adjusting to timezone differences from UTC to be user-specific
-		chargedetails.Date = getTimeInTimeZone(chargedetails.Date)
+		chargedetails.Date = formatTimeInTimeZone(detailDate)
 
 		chargedetails.ChargerDetails.ChargerPhases = normalizeChargerPhases(chargedetails.ChargerDetails.ChargerPhases)
 

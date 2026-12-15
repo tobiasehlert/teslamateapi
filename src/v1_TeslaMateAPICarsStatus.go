@@ -5,12 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/gin-gonic/gin"
@@ -232,11 +236,7 @@ func (s *statusCache) connectionLost(c mqtt.Client, err error) {
 func (s *statusCache) newMessage(c mqtt.Client, msg mqtt.Message) {
 	//log.Println("[info] mqtt - received: " + string(msg.Topic()) + " with value: " + string(msg.Payload()))
 	// topic is in the format teslamateMQTT_NAMESPACE/cars/carID/display_name
-	var (
-		carID     int
-		MqttTopic string
-	)
-	_, err := fmt.Sscanf(msg.Topic(), s.topicScan, &carID, &MqttTopic)
+	carID, MqttTopic, err := s.parseTopic(msg.Topic())
 	if err != nil {
 		log.Printf("[warning] TeslaMateAPICarsStatusV1 unexpected topic format (%s) - ignoring message: %v", msg.Topic(), err)
 		return
@@ -415,6 +415,170 @@ func (s *statusCache) newMessage(c mqtt.Client, msg mqtt.Message) {
 	default:
 		log.Printf("[warning] TeslaMateAPICarsStatusV1 mqtt.MessageHandler issue.. extraction of data for %s not implemented!", MqttTopic)
 	}
+}
+
+var (
+	errTopicFormat  = errors.New("input does not match format")
+	errTopicInteger = errors.New("expected integer")
+	errTopicNewline = errors.New("unexpected newline")
+)
+
+func isTopicSpace(c byte) bool {
+	switch c {
+	case ' ', '\t', '\n', '\v', '\f', '\r':
+		return true
+	}
+	return false
+}
+
+func isSimpleTopicLiteral(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= utf8.RuneSelf || c == '%' || isTopicSpace(c) {
+			return false
+		}
+	}
+	return true
+}
+
+func skipTopicSpaceNoNL(s string, i int) (int, error) {
+	for i < len(s) {
+		if c := s[i]; c < utf8.RuneSelf {
+			if c == '\n' {
+				return i, errTopicNewline
+			}
+			if !isTopicSpace(c) {
+				return i, nil
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if !unicode.IsSpace(r) {
+			return i, nil
+		}
+		i += size
+	}
+	return i, nil
+}
+
+func topicSpaceIndex(s string, i int) (int, bool) {
+	for i < len(s) {
+		if c := s[i]; c < utf8.RuneSelf {
+			if isTopicSpace(c) {
+				return i, false
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			return i, true
+		}
+		if unicode.IsSpace(r) {
+			return i, false
+		}
+		i += size
+	}
+	return i, false
+}
+
+func parseTopicFallback(topic, scan string) (int, string, error) {
+	var (
+		carID     int
+		mqttTopic string
+	)
+	_, err := fmt.Sscanf(topic, scan, &carID, &mqttTopic)
+	return carID, mqttTopic, err
+}
+
+func (s *statusCache) parseTopic(topic string) (int, string, error) {
+	scan := s.topicScan
+	verbInt := strings.Index(scan, "%d")
+	verbString := strings.LastIndex(scan, "%s")
+	if verbInt < 0 || verbString < verbInt+2 || verbString+2 != len(scan) {
+		return parseTopicFallback(topic, scan)
+	}
+	prefix := scan[:verbInt]
+	separator := scan[verbInt+2 : verbString]
+	if !isSimpleTopicLiteral(prefix) || !isSimpleTopicLiteral(separator) {
+		return parseTopicFallback(topic, scan)
+	}
+	if !strings.HasPrefix(topic, prefix) {
+		if len(topic) == 0 {
+			return 0, "", io.EOF
+		}
+		if len(topic) < len(prefix) && strings.HasPrefix(prefix, topic) {
+			return 0, "", io.ErrUnexpectedEOF
+		}
+		return 0, "", errTopicFormat
+	}
+	rest := topic[len(prefix):]
+	i, err := skipTopicSpaceNoNL(rest, 0)
+	if err != nil {
+		return 0, "", err
+	}
+	signed := i
+	negative := false
+	if i < len(rest) && (rest[i] == '+' || rest[i] == '-') {
+		negative = rest[i] == '-'
+		i++
+	}
+	if i == len(rest) {
+		return 0, "", io.EOF
+	}
+	firstDigit := i
+	limit := uint64(math.MaxInt)
+	if negative {
+		limit++
+	}
+	overflow := false
+	var magnitude uint64
+	for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+		d := uint64(rest[i] - '0')
+		if magnitude > (limit-d)/10 {
+			overflow = true
+		} else {
+			magnitude = magnitude*10 + d
+		}
+		i++
+	}
+	if i == firstDigit {
+		return 0, "", errTopicInteger
+	}
+	if overflow {
+		return 0, "", topicRangeError(rest[signed:i])
+	}
+	var carID int
+	if negative {
+		carID = int(-int64(magnitude))
+	} else {
+		carID = int(magnitude)
+	}
+	if !strings.HasPrefix(rest[i:], separator) {
+		if len(rest)-i < len(separator) && strings.HasPrefix(separator, rest[i:]) {
+			return 0, "", io.ErrUnexpectedEOF
+		}
+		return 0, "", errTopicFormat
+	}
+	i += len(separator)
+	i, err = skipTopicSpaceNoNL(rest, i)
+	if err != nil {
+		return 0, "", err
+	}
+	if i == len(rest) {
+		return 0, "", io.EOF
+	}
+	start := i
+	end, invalidUTF8 := topicSpaceIndex(rest, i)
+	if invalidUTF8 {
+		return parseTopicFallback(topic, scan)
+	}
+	return carID, rest[start:end], nil
+}
+
+func topicRangeError(digits string) error {
+	return fmt.Errorf("strconv.ParseInt: parsing %q: value out of range", digits)
 }
 
 // TeslaMateAPICarsStatusV1 func

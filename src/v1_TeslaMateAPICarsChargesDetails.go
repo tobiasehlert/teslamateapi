@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	_ "github.com/lib/pq"
@@ -123,7 +124,7 @@ func TeslaMateAPICarsChargesDetailsV1(c *gin.Context) {
 			charging_processes.id AS charge_id,
 			charging_processes.start_date,
 			charging_processes.end_date,
-			COALESCE(geofence.name, CONCAT_WS(', ', COALESCE(address.name, nullif(CONCAT_WS(' ', address.road, address.house_number), '')), address.city)) AS address,
+			COALESCE((SELECT name FROM geofences WHERE id = charging_processes.geofence_id), CONCAT_WS(', ', COALESCE(address.name, nullif(CONCAT_WS(' ', address.road, address.house_number), '')), address.city)) AS address,
 			COALESCE(charging_processes.charge_energy_added, 0) AS charge_energy_added,
 			COALESCE(GREATEST(charge_energy_used, charging_processes.charge_energy_added), 0) AS charge_energy_used,
 			COALESCE(cost, 0) AS cost,
@@ -141,22 +142,20 @@ func TeslaMateAPICarsChargesDetailsV1(c *gin.Context) {
 			position.longitude,
 			(SELECT unit_of_length FROM settings LIMIT 1) as unit_of_length,
 			(SELECT unit_of_temperature FROM settings LIMIT 1) as unit_of_temperature,
-			cars.name
+			(SELECT name FROM cars WHERE id = charging_processes.car_id)
 		FROM charging_processes
-		LEFT JOIN cars ON car_id = cars.id
 		LEFT JOIN addresses address ON address_id = address.id
 		LEFT JOIN positions position ON position_id = position.id
-		LEFT JOIN geofences geofence ON geofence_id = geofence.id
-		LEFT JOIN charges ON charging_processes.id = charges.id
 		WHERE charging_processes.car_id=$1 AND charging_processes.id=$2 AND charging_processes.end_date IS NOT NULL
 		ORDER BY start_date DESC;`
 	row := db.QueryRow(query, CarID, ChargeID)
 
 	// scanning row and putting values into the charge
+	var startDate, endDate time.Time
 	err := row.Scan(
 		&charge.ChargeID,
-		&charge.StartDate,
-		&charge.EndDate,
+		&startDate,
+		&endDate,
 		&charge.Address,
 		&charge.ChargeEnergyAdded,
 		&charge.ChargeEnergyUsed,
@@ -204,8 +203,8 @@ func TeslaMateAPICarsChargesDetailsV1(c *gin.Context) {
 	}
 
 	// adjusting to timezone differences from UTC to be userspecific
-	charge.StartDate = getTimeInTimeZone(charge.StartDate)
-	charge.EndDate = getTimeInTimeZone(charge.EndDate)
+	charge.StartDate = formatTimeInTimeZone(startDate)
+	charge.EndDate = formatTimeInTimeZone(endDate)
 
 	// getting detailed charge data from database
 	query = `
@@ -246,6 +245,7 @@ func TeslaMateAPICarsChargesDetailsV1(c *gin.Context) {
 	defer rows.Close()
 
 	// looping through all results
+	var detailDate time.Time
 	for rows.Next() {
 
 		// creating chargedetails object based on struct
@@ -254,7 +254,7 @@ func TeslaMateAPICarsChargesDetailsV1(c *gin.Context) {
 		// scanning row and putting values into the drive
 		err = rows.Scan(
 			&chargedetails.DetailID,
-			&chargedetails.Date,
+			&detailDate,
 			&chargedetails.BatteryLevel,
 			&chargedetails.UsableBatteryLevel,
 			&chargedetails.ChargeEnergyAdded,
@@ -293,7 +293,7 @@ func TeslaMateAPICarsChargesDetailsV1(c *gin.Context) {
 			}
 		}
 		// adjusting to timezone differences from UTC to be userspecific
-		chargedetails.Date = getTimeInTimeZone(chargedetails.Date)
+		chargedetails.Date = formatTimeInTimeZone(detailDate)
 
 		// checking for errors after scanning
 		if err != nil {
@@ -303,8 +303,8 @@ func TeslaMateAPICarsChargesDetailsV1(c *gin.Context) {
 
 		// appending drive to ChargeData
 		ChargeDetailsData = append(ChargeDetailsData, chargedetails)
-		charge.ChargeDetails = ChargeDetailsData
 	}
+	charge.ChargeDetails = ChargeDetailsData
 
 	// checking for errors in the rows result
 	err = rows.Err()
