@@ -20,7 +20,7 @@ RUN go mod download && \
 
 
 # get alpine container
-FROM alpine:3.24.4 AS app
+FROM alpine:3.25.0 AS app
 
 # create workdir
 WORKDIR /opt/app
