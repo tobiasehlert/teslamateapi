@@ -1,5 +1,5 @@
 # get golang container
-FROM golang:1.27.3 AS builder
+FROM golang:1.27.5 AS builder
 
 # get args
 ARG apiVersion=unknown
