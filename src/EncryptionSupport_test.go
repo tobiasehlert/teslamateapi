@@ -44,7 +44,7 @@ func TestDecryptAccessToken(t *testing.T) {
 
 func TestGetCarRegionAPI(t *testing.T) {
 	token := func(payload string) string {
-		return "header." + base64.RawStdEncoding.EncodeToString([]byte(payload)) + ".signature"
+		return "header." + base64.RawURLEncoding.EncodeToString([]byte(payload)) + ".signature"
 	}
 	tests := []struct {
 		name  string
@@ -58,6 +58,11 @@ func TestGetCarRegionAPI(t *testing.T) {
 		{"invalid JSON", token(`{"iss":`), GlobalAPI},
 		{"invalid base64", "header.!.signature", GlobalAPI},
 		{"invalid token format", "not-a-token", GlobalAPI},
+		// The extra claim makes the base64url payload contain '_', which
+		// standard-base64 decoding rejects.
+		{"china issuer, base64url payload", token(`{"iss":"https://auth.tesla.cn/oauth2/v3","x":"???"}`), ChinaAPI},
+		{"missing iss", token(`{"sub":"1"}`), GlobalAPI},
+		{"iss not a string", token(`{"iss":123}`), GlobalAPI},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -112,7 +112,10 @@ func getCarRegionAPI(accessToken string) CarRegionAPI {
 	if len(payload) != 3 {
 		return GlobalAPI
 	}
-	decodedStr, err := base64.RawStdEncoding.DecodeString(payload[1])
+	// JWT segments are base64url-encoded, not standard base64: a payload
+	// containing '-' or '_' fails RawStdEncoding and would fall through
+	// to GlobalAPI even for a China-region token.
+	decodedStr, err := base64.RawURLEncoding.DecodeString(payload[1])
 	if err != nil {
 		return GlobalAPI
 	}
@@ -120,7 +123,11 @@ func getCarRegionAPI(accessToken string) CarRegionAPI {
 	if err = json.Unmarshal(decodedStr, &result); err != nil {
 		return GlobalAPI
 	}
-	issUrl, err := url.Parse(result["iss"].(string))
+	iss, ok := result["iss"].(string)
+	if !ok {
+		return GlobalAPI
+	}
+	issUrl, err := url.Parse(iss)
 	if err != nil {
 		return GlobalAPI
 	}
