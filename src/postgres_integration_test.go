@@ -536,6 +536,70 @@ func TestPostgresEndpoints(t *testing.T) {
 		}
 	})
 
+	t.Run("drive consumption per distance unit", func(t *testing.T) {
+		if _, err := testDB.Exec("SAVEPOINT drive_consumption"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := testDB.Exec("ROLLBACK TO SAVEPOINT drive_consumption"); err != nil {
+				t.Errorf("restore units: %v", err)
+			}
+		})
+		type driveConsumption struct {
+			ID          int      `json:"drive_id"`
+			Energy      *float64 `json:"energy_consumed_net"`
+			Consumption *float64 `json:"consumption_net"`
+		}
+		// Drive 2 uses 30 km of rated range at 0.15 kWh/km for 30 km (18.64 mi).
+		for _, tt := range []struct {
+			unit string
+			want float64
+		}{
+			{"km", 150},
+			{"mi", 241.4016},
+		} {
+			t.Run(tt.unit, func(t *testing.T) {
+				if _, err := testDB.Exec("UPDATE settings SET unit_of_length = $1 WHERE id = 1", tt.unit); err != nil {
+					t.Fatal(err)
+				}
+				var list struct {
+					Data struct {
+						Drives []driveConsumption `json:"drives"`
+					} `json:"data"`
+					Error string `json:"error"`
+				}
+				readIntegrationResponse(t, router, "/api/v1/cars/1/drives?show=1", &list)
+				if list.Error != "" || len(list.Data.Drives) != 1 {
+					t.Fatalf("unexpected drives: %+v", list)
+				}
+				var details struct {
+					Data struct {
+						Drive driveConsumption `json:"drive"`
+					} `json:"data"`
+					Error string `json:"error"`
+				}
+				readIntegrationResponse(t, router, "/api/v1/cars/1/drives/2", &details)
+				if details.Error != "" {
+					t.Fatalf("API error: %s", details.Error)
+				}
+				for endpoint, drive := range map[string]driveConsumption{
+					"list":    list.Data.Drives[0],
+					"details": details.Data.Drive,
+				} {
+					if drive.ID != 2 || drive.Energy == nil || drive.Consumption == nil {
+						t.Fatalf("%s: unexpected drive: %+v", endpoint, drive)
+					}
+					if math.Abs(*drive.Energy-4.5) > 1e-9 {
+						t.Errorf("%s: energy = %v kWh, want 4.5", endpoint, *drive.Energy)
+					}
+					if math.Abs(*drive.Consumption-tt.want) > 1e-6 {
+						t.Errorf("%s: consumption = %v Wh/%s, want %v", endpoint, *drive.Consumption, tt.unit, tt.want)
+					}
+				}
+			})
+		}
+	})
+
 	t.Run("imperial distance and temperature", func(t *testing.T) {
 		if _, err := testDB.Exec("SAVEPOINT imperial_units"); err != nil {
 			t.Fatal(err)
