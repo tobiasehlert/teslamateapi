@@ -412,6 +412,11 @@ func milesToKilometers(mi float64) float64 {
 	return (mi * 1.609344)
 }
 
+// perKilometerToPerMile func - converts a value per kilometer (like Wh/km) to the same value per mile
+func perKilometerToPerMile(v float64) float64 {
+	return (v * 1.609344)
+}
+
 // kilometersToMilesInteger func
 func kilometersToMilesInteger(km int) int {
 	return int(float64(km) * 0.62137119223733)
