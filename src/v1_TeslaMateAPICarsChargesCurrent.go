@@ -85,6 +85,7 @@ func TeslaMateAPICarsChargesCurrentV1(c *gin.Context) {
 		Address           string          `json:"address"`             // string
 		ChargeEnergyAdded float64         `json:"charge_energy_added"` // float64
 		Cost              float64         `json:"cost"`                // float64
+		CostIsSet         bool            `json:"cost_is_set"`         // bool (false if cost is NULL)
 		DurationMin       int             `json:"duration_min"`        // int
 		DurationStr       string          `json:"duration_str"`        // string
 		BatteryDetails    BatteryDetails  `json:"battery_details"`     // BatteryDetails
@@ -137,6 +138,7 @@ func TeslaMateAPICarsChargesCurrentV1(c *gin.Context) {
 			COALESCE(geofence.name, CONCAT_WS(', ', COALESCE(address.name, nullif(CONCAT_WS(' ', address.road, address.house_number), '')), address.city)) AS address,
 			(SELECT charge_energy_added FROM charges WHERE charging_process_id = charging_processes.id ORDER BY id DESC LIMIT 1) AS charge_energy_added,
 			COALESCE(cost, 0) AS cost,
+			cost IS NOT NULL AS cost_is_set,
 	        (SELECT rated_battery_range_km FROM charges WHERE charging_process_id = charging_processes.id ORDER BY id ASC LIMIT 1) AS start_rated_range,
 			(SELECT rated_battery_range_km FROM charges WHERE charging_process_id = charging_processes.id ORDER BY id DESC LIMIT 1) AS current_rated_range,
 			(SELECT battery_level FROM charges WHERE charging_process_id = charging_processes.id ORDER BY date ASC LIMIT 1) AS start_battery_level,
@@ -167,6 +169,7 @@ func TeslaMateAPICarsChargesCurrentV1(c *gin.Context) {
 		&address,
 		&chargeEnergyAdded,
 		&cost,
+		&charge.CostIsSet,
 		&startRatedRange,
 		&currentRatedRange,
 		&startBatteryLevel,
