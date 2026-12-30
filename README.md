@@ -23,6 +23,7 @@ TeslaMateApi is a RESTful API to get data collected by self-hosted data logger *
   - [Available endpoints](#available-endpoints)
   - [Authentication](#authentication)
   - [Commands](#commands)
+  - [Charge cost](#charge-cost)
 - [Security information](#security-information)
 - [Development and testing](#development-and-testing)
 - [Credits](#credits)
@@ -138,6 +139,7 @@ Basically the same environment variables for the database, mqqt and timezone nee
 | **DATABASE_SSL_CA_CERT_FILE** | string  |                               |
 | **DEBUG_MODE**                | boolean | _false_                       |
 | **DISABLE_MQTT**              | boolean | _false_                       |
+| **ENABLE_CHARGE_COST_EDIT**   | boolean | _false_                       |
 | **MQTT_TLS**                  | boolean | _false_                       |
 | **MQTT_PORT**                 | integer | _1883 (if TLS is true: 8883)_ |
 | **MQTT_USERNAME**             | string  |                               |
@@ -190,6 +192,7 @@ More detailed documentation of every endpoint will come..
     - `location` (optional, filter by location name or address)
 - GET `/api/v1/cars/:CarID/charges/current`
 - GET `/api/v1/cars/:CarID/charges/:ChargeID`
+- PUT `/api/v1/cars/:CarID/charges/:ChargeID/cost` (see [Charge cost](#charge-cost))
 - GET `/api/v1/cars/:CarID/command`
 - POST `/api/v1/cars/:CarID/command/:Command`
 - GET `/api/v1/cars/:CarID/drives`
@@ -215,7 +218,7 @@ More detailed documentation of every endpoint will come..
 
 ### Authentication
 
-If you want to use command or logging endpoints such as `/api/v1/cars/:CarID/command/:Command`, `/api/v1/cars/:CarID/wake_up`, or `/api/v1/cars/:CarID/logging/:Command` you need to add authentication to your request.
+If you want to use command, logging or charge cost endpoints such as `/api/v1/cars/:CarID/command/:Command`, `/api/v1/cars/:CarID/wake_up`, `/api/v1/cars/:CarID/logging/:Command`, or `/api/v1/cars/:CarID/charges/:ChargeID/cost` you need to add authentication to your request.
 
 You need to specify a token yourself (called **API_TOKEN**) in the environment variables file, to set it. The token has the requirement to be a minimum of 32 characters long.
 
@@ -248,6 +251,36 @@ A list of possible commands can be found under [environment variables](#environm
 
 Regarding what fields you need to provide in the commands, we will referr to the [timdorr/tesla-api](https://tesla-api.timdorr.com/vehicle/commands) documentation.
 
+### Charge cost
+
+The charges endpoints return `cost` as `0` both when a charge was free and when no cost is set. Use `cost_is_set` to tell them apart: it is `false` when no cost is set.
+
+Setting the cost of a charge is not enabled by default. You need to enable it in your environment variables (with `ENABLE_CHARGE_COST_EDIT=true`) and add [authentication](#authentication) to your request. It is independent of `ENABLE_COMMANDS`.
+
+```sh
+curl -X PUT -H "Authorization: Bearer <token>" -d '{"cost": 12.34}' \
+  http://localhost:8080/api/v1/cars/1/charges/42/cost
+```
+
+```json
+{ "data": { "charge": { "charge_id": 42, "cost": 12.34, "cost_is_set": true } } }
+```
+
+`cost` is required and is the total cost of the charge, rounded to 2 decimals. The maximum is `999999999999.99`, or `9999.99` on TeslaMate versions before the cost column was widened (4.5.0 has the wider column). Use `0` for a free charge and `null` to clear the cost.
+
+Only finished charges can be changed, since TeslaMate calculates the cost itself when a charge ends.
+
+| Status | Meaning                                      |
+| ------ | -------------------------------------------- |
+| 200    | Cost updated                                 |
+| 400    | Invalid `CarID`, `ChargeID` or request body  |
+| 401    | Missing or invalid token                     |
+| 403    | `ENABLE_CHARGE_COST_EDIT` is not enabled     |
+| 404    | No finished charge with that ID for this car |
+| 500    | Database error                               |
+
+The cost is written directly to the TeslaMate database, so **DATABASE_USER** needs `UPDATE` permission on the `charging_processes` table.
+
 ## Security information
 
 There is **no** possibility to get access to your Tesla account tokens by this API and we'll keep it this way!
@@ -256,7 +289,7 @@ The data that is accessible is data like the cars, charges, drives, current stat
 
 Also, apply some authentication on your webserver in front of the container, so your data is not unprotected and too exposed. In the example above, we use the same .htpasswd file as used by TeslaMate.
 
-If you have applied a level of authentication in front of the container `API_TOKEN_DISABLE=true` will allow commands without requiring the header or uri token value. But even then it's always rekommended to use an apikey.
+If you have applied a level of authentication in front of the container `API_TOKEN_DISABLE=true` will allow commands, and setting the cost of a charge if `ENABLE_CHARGE_COST_EDIT=true`, without requiring the header or uri token value. But even then it's always rekommended to use an apikey.
 
 ## Credits
 

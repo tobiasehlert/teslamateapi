@@ -82,6 +82,7 @@ func TeslaMateAPICarsChargesDetailsV1(c *gin.Context) {
 		ChargeEnergyAdded float64         `json:"charge_energy_added"` // float64
 		ChargeEnergyUsed  float64         `json:"charge_energy_used"`  // float64
 		Cost              float64         `json:"cost"`                // float64
+		CostIsSet         bool            `json:"cost_is_set"`         // bool (false if cost is NULL)
 		DurationMin       int             `json:"duration_min"`        // int
 		DurationStr       string          `json:"duration_str"`        // string
 		BatteryDetails    BatteryDetails  `json:"battery_details"`     // BatteryDetails
@@ -127,6 +128,7 @@ func TeslaMateAPICarsChargesDetailsV1(c *gin.Context) {
 			COALESCE(charging_processes.charge_energy_added, 0) AS charge_energy_added,
 			COALESCE(GREATEST(charge_energy_used, charging_processes.charge_energy_added), 0) AS charge_energy_used,
 			COALESCE(cost, 0) AS cost,
+			cost IS NOT NULL AS cost_is_set,
 			start_ideal_range_km AS start_ideal_range,
 			end_ideal_range_km AS end_ideal_range,
 			start_rated_range_km AS start_rated_range,
@@ -161,6 +163,7 @@ func TeslaMateAPICarsChargesDetailsV1(c *gin.Context) {
 		&charge.ChargeEnergyAdded,
 		&charge.ChargeEnergyUsed,
 		&charge.Cost,
+		&charge.CostIsSet,
 		&charge.RangeIdeal.StartRange,
 		&charge.RangeIdeal.EndRange,
 		&charge.RangeRated.StartRange,

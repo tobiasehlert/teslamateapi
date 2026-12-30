@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,7 +110,9 @@ func TestPostgresEndpoints(t *testing.T) {
 	router.GET("/api/v1/cars/:CarID/drives", TeslaMateAPICarsDrivesV1)
 	router.GET("/api/v1/cars/:CarID/drives/:DriveID", TeslaMateAPICarsDrivesDetailsV1)
 	router.GET("/api/v1/cars/:CarID/charges", TeslaMateAPICarsChargesV1)
+	router.GET("/api/v1/cars/:CarID/charges/current", TeslaMateAPICarsChargesCurrentV1)
 	router.GET("/api/v1/cars/:CarID/charges/:ChargeID", TeslaMateAPICarsChargesDetailsV1)
+	router.PUT("/api/v1/cars/:CarID/charges/:ChargeID/cost", TeslaMateAPICarsChargesCostV1)
 	router.GET("/api/v1/cars/:CarID/updates", TeslaMateAPICarsUpdatesV1)
 	router.GET("/api/v1/globalsettings", TeslaMateAPIGlobalsettingsV1)
 
@@ -451,6 +454,171 @@ func TestPostgresEndpoints(t *testing.T) {
 		readIntegrationResponse(t, router, "/api/v1/cars/1/charges?startDate=invalid", &invalid)
 		if invalid.Error != "Invalid date format." {
 			t.Errorf("invalid date error = %q", invalid.Error)
+		}
+	})
+
+	t.Run("set charge cost", func(t *testing.T) {
+		t.Setenv("ENABLE_CHARGE_COST_EDIT", "true")
+		t.Setenv("API_TOKEN_DISABLE", "true")
+		type chargeCost struct {
+			ID    int     `json:"charge_id"`
+			Cost  float64 `json:"cost"`
+			IsSet bool    `json:"cost_is_set"`
+		}
+		tests := []struct {
+			name       string
+			setup      string
+			path       string
+			body       string
+			wantStatus int
+			want       chargeCost
+		}{
+			{"set", "", "/api/v1/cars/1/charges/2", `{"cost": 12.34}`, http.StatusOK, chargeCost{2, 12.34, true}},
+			{"overwrite", "", "/api/v1/cars/1/charges/1", `{"cost": 7.5}`, http.StatusOK, chargeCost{1, 7.5, true}},
+			{"zero", "", "/api/v1/cars/1/charges/2", `{"cost": 0}`, http.StatusOK, chargeCost{2, 0, true}},
+			{"null", "", "/api/v1/cars/1/charges/1", `{"cost": null}`, http.StatusOK, chargeCost{1, 0, false}},
+			{"rounded", "", "/api/v1/cars/1/charges/2", `{"cost": 1.005}`, http.StatusOK, chargeCost{2, 1.01, true}},
+			{"maximum", "", "/api/v1/cars/1/charges/2", `{"cost": 999999999999.994}`, http.StatusOK, chargeCost{2, 999999999999.99, true}},
+			{"too large for older schema", "ALTER TABLE pg_temp.charging_processes ALTER COLUMN cost TYPE numeric(6,2)",
+				"/api/v1/cars/1/charges/2", `{"cost": 10000}`, http.StatusBadRequest, chargeCost{}},
+			{"wrong car", "", "/api/v1/cars/2/charges/1", `{"cost": 7.5}`, http.StatusNotFound, chargeCost{}},
+			{"unknown charge", "", "/api/v1/cars/1/charges/999", `{"cost": 7.5}`, http.StatusNotFound, chargeCost{}},
+			{"unfinished charge", "", "/api/v1/cars/1/charges/4", `{"cost": 7.5}`, http.StatusNotFound, chargeCost{}},
+		}
+		// costs of all charges, to verify that only the requested charge is changed
+		readCosts := func(t *testing.T) map[int]sql.NullFloat64 {
+			t.Helper()
+			rows, err := testDB.Query("SELECT id, cost FROM charging_processes")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			costs := map[int]sql.NullFloat64{}
+			for rows.Next() {
+				var id int
+				var cost sql.NullFloat64
+				if err := rows.Scan(&id, &cost); err != nil {
+					t.Fatal(err)
+				}
+				costs[id] = cost
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			return costs
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				if _, err := testDB.Exec("SAVEPOINT charge_cost"); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if _, err := testDB.Exec("ROLLBACK TO SAVEPOINT charge_cost"); err != nil {
+						t.Error(err)
+					}
+				})
+				if _, err := testDB.Exec(tt.setup); err != nil {
+					t.Fatal(err)
+				}
+				wantCosts := readCosts(t)
+				if _, err := testDB.Exec("SAVEPOINT charge_cost_request"); err != nil {
+					t.Fatal(err)
+				}
+
+				recorder := httptest.NewRecorder()
+				router.ServeHTTP(recorder, httptest.NewRequest(http.MethodPut, tt.path+"/cost", strings.NewReader(tt.body)))
+				if recorder.Code != tt.wantStatus {
+					t.Fatalf("status = %d, want %d: %s", recorder.Code, tt.wantStatus, recorder.Body.String())
+				}
+				if tt.wantStatus == http.StatusOK {
+					var response, details struct {
+						Data struct {
+							Charge chargeCost `json:"charge"`
+						} `json:"data"`
+					}
+					if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+						t.Fatal(err)
+					}
+					if response.Data.Charge != tt.want {
+						t.Errorf("response = %+v, want %+v", response.Data.Charge, tt.want)
+					}
+					readIntegrationResponse(t, router, tt.path, &details)
+					if details.Data.Charge != tt.want {
+						t.Errorf("details = %+v, want %+v", details.Data.Charge, tt.want)
+					}
+					wantCosts[tt.want.ID] = sql.NullFloat64{Float64: tt.want.Cost, Valid: tt.want.IsSet}
+				} else if tt.wantStatus == http.StatusBadRequest {
+					// a statement rejected by postgres aborts the surrounding transaction
+					if _, err := testDB.Exec("ROLLBACK TO SAVEPOINT charge_cost_request"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if costs := readCosts(t); !reflect.DeepEqual(costs, wantCosts) {
+					t.Errorf("costs = %v, want %v", costs, wantCosts)
+				}
+			})
+		}
+	})
+
+	t.Run("charge cost is set", func(t *testing.T) {
+		if _, err := testDB.Exec("SAVEPOINT charge_cost_is_set"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := testDB.Exec("ROLLBACK TO SAVEPOINT charge_cost_is_set"); err != nil {
+				t.Error(err)
+			}
+		})
+		type chargeCost struct {
+			ID    int     `json:"charge_id"`
+			Cost  float64 `json:"cost"`
+			IsSet *bool   `json:"cost_is_set"`
+		}
+		for _, tt := range []struct {
+			name      string
+			cost      interface{}
+			wantCost  float64
+			wantIsSet bool
+		}{
+			{"null", nil, 0, false},
+			{"zero", 0, 0, true},
+			{"positive", 4.2, 4.2, true},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				if _, err := testDB.Exec("UPDATE charging_processes SET cost = $1", tt.cost); err != nil {
+					t.Fatal(err)
+				}
+				check := func(endpoint string, charge chargeCost) {
+					t.Helper()
+					if charge.IsSet == nil || *charge.IsSet != tt.wantIsSet || charge.Cost != tt.wantCost {
+						t.Errorf("%s: unexpected cost: %+v", endpoint, charge)
+					}
+				}
+				var list struct {
+					Data struct {
+						Charges []chargeCost `json:"charges"`
+					} `json:"data"`
+				}
+				readIntegrationResponse(t, router, "/api/v1/cars/1/charges", &list)
+				if len(list.Data.Charges) != 2 {
+					t.Fatalf("unexpected charges: %+v", list)
+				}
+				for _, charge := range list.Data.Charges {
+					check("list", charge)
+				}
+				for endpoint, wantID := range map[string]int{"1": 1, "current": 4} {
+					var single struct {
+						Data struct {
+							Charge chargeCost `json:"charge"`
+						} `json:"data"`
+					}
+					readIntegrationResponse(t, router, "/api/v1/cars/1/charges/"+endpoint, &single)
+					if single.Data.Charge.ID != wantID {
+						t.Errorf("%s: charge ID = %d, want %d", endpoint, single.Data.Charge.ID, wantID)
+					}
+					check(endpoint, single.Data.Charge)
+				}
+			})
 		}
 	})
 
